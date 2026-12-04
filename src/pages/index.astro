@@ -1,5 +1,6 @@
 ---
 import { Image } from 'astro:assets';
+import CrayonPack from '../components/CrayonPack.astro';
 import { site } from '../config';
 import resume from '../data/resume_source.json';
 import '../styles/lux.css';
@@ -318,7 +319,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 										alt={piece.alt}
 										widths={[600, 1080, 1440]}
 										sizes={piece.slot === 'primary' ? '(max-width: 720px) 92vw, 54vw' : '(max-width: 720px) 92vw, 38vw'}
-										loading="lazy"
+										loading="eager"
 										decoding="async"
 										class="lux-print__img"
 									/>
@@ -392,6 +393,8 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 				</div>
 			</div>
 		</footer>
+
+		<CrayonPack />
 
 		<!-- Obsidian Screening Room & Lightbox -->
 		<div class="lux-modal" data-lux-modal role="dialog" aria-modal="true" aria-hidden="true">

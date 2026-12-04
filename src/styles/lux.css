@@ -66,6 +66,7 @@ html {
 }
 
 body {
+  position: relative;
   margin: 0;
   min-height: 100vh;
   background-color: var(--bg);
@@ -75,6 +76,27 @@ body {
   font-size: 0.875rem;
   line-height: 1.6;
   overflow-x: clip;
+}
+
+/* Layering: mounted photographs (z: 1) -> wax canvas (z: 2) -> typography & chrome (z: 4) */
+.lux-hero__plate-btn,
+.lux-print__trigger {
+  position: relative;
+  z-index: 1;
+}
+
+.lux-hero__statement,
+.lux-hero__meta,
+.lux-caption,
+.lux-rail,
+.lux-ledger,
+.lux-ledger__foot,
+.lux-instrument,
+.lux-stills__head,
+.lux-info,
+.lux-footer {
+  position: relative;
+  z-index: 4;
 }
 
 body.is-modal-open {
@@ -143,6 +165,7 @@ img {
   top: 0;
   z-index: 40;
   background: rgba(247, 246, 242, 0.88);
+  border-bottom: 1px solid rgba(17, 17, 16, 0.06);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -704,7 +727,7 @@ img {
 
 [data-lux-reveal].is-in {
   opacity: 1;
-  transform: translateY(0);
+  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -759,6 +782,9 @@ img {
 @media (max-width: 720px) {
   .lux-nav__links {
     gap: 1.15rem;
+  }
+  .lux-hero__meta > span {
+    padding-right: 4.5rem;
   }
   .lux-hero__plate-img {
     aspect-ratio: 4 / 3;

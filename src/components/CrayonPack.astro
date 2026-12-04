@@ -1,0 +1,1064 @@
+---
+import studioWaxBox from '../assets/wax/studio-wax-box.webp';
+import studioWaxSleeve from '../assets/wax/studio-wax-sleeve.webp';
+import { WAX_STICKS } from '../lib/wax-paper/engine';
+---
+
+<!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
+<div class="wax-stage" data-wax-stage aria-hidden="true"></div>
+
+<!-- Gallery Wall Hanging Crayon Rig (old gray steel nail + 3-ply red thread) -->
+<aside
+	class="wax-rig"
+	data-wax-rig
+	data-open="false"
+	aria-label="Wax crayons — Draw"
+>
+	<!-- High-Def Retina Old Gray Steel Nail + 3-Ply Twisted Red Thread + Wall Shadows -->
+	<canvas
+		class="wax-thread-canvas"
+		data-wax-thread
+		width="600"
+		height="460"
+		aria-hidden="true"
+	></canvas>
+
+	<!-- Physics-driven Hanging Anchor (pivots around exact brass eyelet center at 0, 0) -->
+	<div class="wax-hanger" data-wax-hanger style="transform: translate3d(0px, 164px, 0px) rotate(0deg);">
+		<!-- Closed Real Studio-Photographed Beat-Up Vintage "DRAW" Crayon Box -->
+		<button
+			type="button"
+			class="wax-pack-btn"
+			data-wax-open
+			aria-expanded="false"
+			aria-controls="wax-tray"
+			aria-label="Open vintage DRAW crayon box to draw on the page"
+		>
+			<img
+				src={studioWaxBox.src}
+				width={studioWaxBox.width}
+				height={studioWaxBox.height}
+				alt=""
+				class="wax-box-photo"
+				draggable="false"
+				decoding="async"
+				loading="eager"
+			/>
+		</button>
+
+		<!-- Open Atelier Tray (tethered to red thread on desktop; detaches to bottom drawer on mobile) -->
+		<div id="wax-tray" class="wax-tray" data-wax-tray hidden>
+			<div class="wax-tray__tab" aria-hidden="true">
+				<span class="wax-tray__grommet"></span>
+			</div>
+
+			<div class="wax-tray__lid-back" aria-hidden="true"></div>
+
+			<div class="wax-tray__sticks" role="group" aria-label="Choose a wax crayon or eraser">
+				{WAX_STICKS.map((stick, index) => (
+					<button
+						type="button"
+						class:list={[
+							'wax-stick',
+							{
+								'wax-stick--eraser': stick.isEraser,
+								'wax-stick--light': stick.isLight,
+							},
+						]}
+						data-wax-stick={stick.id}
+						data-wax-name={stick.name}
+						aria-pressed="false"
+						aria-label={stick.isEraser ? 'Gum Eraser' : `${stick.name} wax crayon`}
+						style={`--stick-i: ${index}; --pigment: ${stick.pigment}; --shade: ${stick.shade}; --highlight: ${stick.highlight}; --wrapper: ${stick.wrapper}; --band: ${stick.band};`}
+					>
+						<span class="wax-stick__body" aria-hidden="true">
+							{stick.isEraser ? (
+								<svg class="wax-stick__svg" viewBox="0 0 28 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+									<defs>
+										<linearGradient id={`er-cyl-${index}`} x1="5" y1="0" x2="23" y2="0" gradientUnits="userSpaceOnUse">
+											<stop offset="0%" stop-color="#D7BCB0" />
+											<stop offset="28%" stop-color="#F5E7E0" />
+											<stop offset="68%" stop-color="#E5CEC3" />
+											<stop offset="100%" stop-color="#BA9D90" />
+										</linearGradient>
+										<linearGradient id={`er-wrap-${index}`} x1="4" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse">
+											<stop offset="0%" stop-color="#DDD5C5" />
+											<stop offset="30%" stop-color="#F5EFE3" />
+											<stop offset="76%" stop-color="#E7DEC9" />
+											<stop offset="100%" stop-color="#C9BEA8" />
+										</linearGradient>
+									</defs>
+									<!-- Softly worn beveled gum eraser -->
+									<path d="M5.2 10.5C5.2 7.4 7.5 5.2 10.5 5.2H17.5C20.5 5.2 22.8 7.4 22.8 10.5V32H5.2V10.5Z" fill={`url(#er-cyl-${index})`} />
+									<path d="M5.2 10.5C5.2 7.4 7.5 5.2 10.5 5.2H17.5C20.5 5.2 22.8 7.4 22.8 10.5V32H5.2V10.5Z" stroke="#4D3D35" stroke-opacity="0.16" stroke-width="0.65" />
+									<!-- Aged paper sleeve -->
+									<rect x="4" y="30" width="20" height="64" rx="1" fill={`url(#er-wrap-${index})`} />
+									<rect x="4" y="30" width="20" height="64" rx="1" stroke="#362F26" stroke-opacity="0.22" stroke-width="0.75" />
+									<line x1="4.4" y1="36.5" x2="23.6" y2="36.5" stroke="#5B5348" stroke-opacity="0.48" stroke-width="0.9" />
+									<line x1="4.4" y1="39.5" x2="23.6" y2="39.5" stroke="#5B5348" stroke-opacity="0.24" stroke-width="0.65" />
+									<rect x="12.5" y="48" width="3" height="24" rx="1.5" fill="#C9A89B" fill-opacity="0.72" />
+									<line x1="4.4" y1="84" x2="23.6" y2="84" stroke="#5B5348" stroke-opacity="0.35" stroke-width="0.85" />
+								</svg>
+							) : (
+								<svg class="wax-stick__svg" viewBox="0 0 28 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+									<defs>
+										<linearGradient id={`wx-tip-${index}`} x1="5" y1="0" x2="23" y2="0" gradientUnits="userSpaceOnUse">
+											<stop offset="0%" stop-color="var(--shade)" />
+											<stop offset="28%" stop-color="var(--highlight)" />
+											<stop offset="56%" stop-color="var(--pigment)" />
+											<stop offset="100%" stop-color="var(--shade)" />
+										</linearGradient>
+										<linearGradient id={`wx-wrap-${index}`} x1="4" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse">
+											<stop offset="0%" stop-color="#D4C9B3" />
+											<stop offset="28%" stop-color="#F2EAD9" />
+											<stop offset="72%" stop-color="#E5DAC3" />
+											<stop offset="100%" stop-color="#C6B89E" />
+										</linearGradient>
+									</defs>
+									<!-- Slightly used, softly rounded conical wax tip -->
+									<path d="M11.6 5.2C12.3 3.7 15.7 3.7 16.4 5.2L22.5 28.2H5.5L11.6 5.2Z" fill={`url(#wx-tip-${index})`} />
+									<path d="M11.6 5.2C12.3 3.7 15.7 3.7 16.4 5.2L22.5 28.2H5.5L11.6 5.2Z" stroke="#221C16" stroke-opacity={stick.isLight ? '0.24' : '0.12'} stroke-width="0.65" />
+									<!-- Subtle glossy wax sheen streak on left face -->
+									<path d="M12.3 6.2L9.4 26.8H7.8L11.5 6.4Z" fill="#FFFFFF" fill-opacity={stick.isLight ? '0.55' : '0.22'} />
+									<!-- Molded wax collar -->
+									<rect x="4.5" y="27.2" width="19" height="4.8" fill={`url(#wx-tip-${index})`} />
+									<line x1="4.5" y1="27.4" x2="23.5" y2="27.4" stroke="#1E1813" stroke-opacity="0.18" stroke-width="0.6" />
+									<!-- Aged cream-parchment studio paper wrapper -->
+									<rect x="4" y="31.4" width="20" height="62.6" rx="1" fill={`url(#wx-wrap-${index})`} />
+									<rect x="4" y="31.4" width="20" height="62.6" rx="1" stroke="#362F26" stroke-opacity="0.22" stroke-width="0.75" />
+									<!-- Classic pigment color band & weathered ink rings -->
+									<rect x="4.4" y="35.8" width="19.2" height="5.2" fill={`url(#wx-tip-${index})`} fill-opacity="0.92" />
+									<line x1="4.4" y1="43.8" x2="23.6" y2="43.8" stroke="var(--band)" stroke-width="1.05" stroke-opacity="0.74" />
+									<line x1="4.4" y1="46.4" x2="23.6" y2="46.4" stroke="var(--band)" stroke-width="0.65" stroke-opacity="0.4" />
+									<ellipse cx="14" cy="63" rx="3.2" ry="7.4" stroke={stick.isLight ? '#7A7265' : 'var(--pigment)'} stroke-width="1" stroke-opacity="0.66" />
+									<line x1="4.4" y1="82" x2="23.6" y2="82" stroke="var(--band)" stroke-width="0.85" stroke-opacity="0.52" />
+								</svg>
+							)}
+						</span>
+					</button>
+				))}
+			</div>
+
+			<!-- Real Studio-Photographed Weathered Vintage Cardboard Front Pocket -->
+			<div class="wax-tray__sleeve">
+				<img
+					src={studioWaxSleeve.src}
+					width={studioWaxSleeve.width}
+					height={studioWaxSleeve.height}
+					alt=""
+					class="wax-tray__sleeve-img"
+					aria-hidden="true"
+					draggable="false"
+				/>
+				<div class="wax-tray__meta">
+					<span class="wax-tray__swatch" data-wax-swatch aria-hidden="true"></span>
+					<span class="wax-tray__name" data-wax-label>Pick a crayon</span>
+				</div>
+
+				<div class="wax-tray__actions">
+					<button
+						type="button"
+						class="wax-tray__action wax-tray__action--scroll"
+						data-wax-scroll
+						hidden
+						aria-label="Put crayon down to scroll"
+					>
+						Scroll
+					</button>
+
+					<button
+						type="button"
+						class="wax-tray__action"
+						data-wax-undo
+						disabled
+						aria-label="Undo last stroke"
+						title="Undo (⌘Z)"
+					>
+						<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M4.5 6.5H10.5C12.433 6.5 14 8.067 14 10C14 11.933 12.433 13.5 10.5 13.5H7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+							<path d="M6.8 4L4.2 6.5L6.8 9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+						</svg>
+					</button>
+
+					<button
+						type="button"
+						class="wax-tray__action wax-tray__action--text"
+						data-wax-clear
+						disabled
+						aria-label="Clear drawing from paper"
+					>
+						Clear
+					</button>
+
+					<span class="wax-tray__divider" aria-hidden="true"></span>
+
+					<button
+						type="button"
+						class="wax-tray__action"
+						data-wax-close
+						aria-label="Close crayon pack"
+						title="Close pack (Esc)"
+					>
+						<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+						</svg>
+					</button>
+				</div>
+			</div>
+		</div>
+	</div>
+</aside>
+
+<style>
+	/* ── Full-Document Wax Canvas Layer (z: 2 — over photos, under text) ──── */
+	.wax-stage {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		min-height: 100vh;
+		z-index: 2;
+		pointer-events: none;
+		overflow: hidden;
+	}
+
+	.wax-stage.is-drawing {
+		pointer-events: auto;
+		touch-action: none;
+	}
+
+	:global(.wax-stage__tile) {
+		position: absolute;
+		left: 0;
+		display: block;
+		pointer-events: none;
+	}
+
+	:global(body.is-crayon-active main),
+	:global(body.is-crayon-active footer) {
+		pointer-events: none;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+
+	/* ── Desktop Wall-Nail Rig (origin 0,0 = old gray steel nail) ────────── */
+	.wax-rig {
+		--sh-x: 4px;
+		--sh-y: 9px;
+		--sh-blur: 14px;
+		position: fixed;
+		top: 84px;
+		right: clamp(3.25rem, 5.4vw, 5.5rem);
+		width: 0;
+		height: 0;
+		z-index: 60;
+		pointer-events: none;
+	}
+
+	/* High-Def Retina Old Steel Nail + Red Thread Canvas (z: 4 so knot ties over eyelet) */
+	.wax-thread-canvas {
+		position: absolute;
+		left: -300px;
+		top: -56px;
+		width: 600px;
+		height: 460px;
+		z-index: 4;
+		pointer-events: none;
+	}
+
+	/* Physics-transformed hanger pivoting at the photographed brass eyelet (0, 0) */
+	.wax-hanger {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 0;
+		height: 0;
+		transform-origin: 0 0;
+		z-index: 3;
+		will-change: transform;
+	}
+
+	/* ── Closed Real Studio-Photographed Beat-Up Vintage Crayon Box ───────── */
+	.wax-pack-btn {
+		position: absolute;
+		/* Aligned to measured eyelet center (49.78% x 8.70%) on 82px x 118.3px box */
+		top: -10.3px;
+		left: -40.8px;
+		display: block;
+		width: 82px;
+		padding: 0;
+		pointer-events: auto;
+		cursor: grab;
+		transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	.wax-pack-btn:active {
+		cursor: grabbing;
+	}
+
+	.wax-rig[data-open='true'] .wax-pack-btn {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.wax-box-photo {
+		display: block;
+		width: 82px;
+		height: auto;
+		user-select: none;
+		-webkit-user-drag: none;
+		filter:
+			drop-shadow(var(--sh-x) var(--sh-y) var(--sh-blur) rgba(17, 15, 13, 0.22))
+			drop-shadow(0 2px 3px rgba(17, 15, 13, 0.12));
+		transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	.wax-pack-btn:hover .wax-box-photo,
+	.wax-pack-btn:focus-visible .wax-box-photo {
+		transform: scale(1.022);
+	}
+
+	/* ── Opened Atelier Tray (tethered to red thread on desktop) ──────────── */
+	.wax-tray {
+		position: absolute;
+		top: -7px;
+		left: -308px;
+		width: 362px;
+		pointer-events: auto;
+		transform-origin: 308px 7px;
+		opacity: 0;
+		transform: translateY(-6px) scale(0.92);
+		transition:
+			opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+			transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	.wax-tray.is-visible {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+
+	/* Aged cardboard hang-tab & brass eyelet aligned directly to (0, 0) red knot */
+	.wax-tray__tab {
+		position: absolute;
+		top: 0;
+		left: 295px;
+		width: 26px;
+		height: 17px;
+		background: linear-gradient(180deg, #E8DCC4 0%, #D9CAAF 100%);
+		border: 1px solid rgba(58, 45, 28, 0.24);
+		border-bottom: 0;
+		border-radius: 9px 9px 0 0;
+		box-shadow: inset 0 1px 0 rgba(255, 250, 238, 0.55);
+		z-index: 1;
+	}
+
+	.wax-tray__grommet {
+		position: absolute;
+		left: 50%;
+		top: 7px;
+		width: 8.5px;
+		height: 8.5px;
+		transform: translate(-50%, -50%);
+		border-radius: 999px;
+		background: transparent;
+		border: 2px solid #967B48;
+		box-shadow:
+			0 0 0 0.75px rgba(48, 36, 18, 0.35),
+			inset 0 1px 1.5px rgba(28, 20, 10, 0.45);
+	}
+
+	/* Recessed weathered box interior backplate */
+	.wax-tray__lid-back {
+		position: absolute;
+		left: 7px;
+		right: 7px;
+		top: 15px;
+		height: 76px;
+		background: linear-gradient(180deg, #D5C8AF 0%, #C6B69A 100%);
+		border: 1px solid rgba(58, 45, 28, 0.24);
+		border-bottom: 0;
+		border-radius: 3px 3px 0 0;
+		box-shadow:
+			inset 0 10px 22px rgba(32, 24, 14, 0.18),
+			0 4px 12px rgba(17, 15, 13, 0.08);
+		z-index: 1;
+	}
+
+	.wax-tray__sticks {
+		position: relative;
+		z-index: 2;
+		display: grid;
+		grid-template-columns: repeat(9, minmax(0, 1fr));
+		align-items: end;
+		gap: 2px;
+		padding: 14px 14px 0;
+		height: 114px;
+		margin-bottom: -30px;
+	}
+
+	/* Outer button stays anchored so hover never shifts pointer target */
+	.wax-stick {
+		position: relative;
+		display: flex;
+		align-items: flex-end;
+		justify-content: center;
+		height: 100px;
+		padding: 0;
+		border-radius: 3px;
+		outline-offset: 2px;
+	}
+
+	.wax-stick__body {
+		display: block;
+		width: 100%;
+		max-width: 29px;
+		transform: translateY(24px);
+		opacity: 0;
+		filter: drop-shadow(1px 3px 4px rgba(24, 18, 12, 0.22));
+		transition:
+			transform 0.34s cubic-bezier(0.16, 1, 0.3, 1),
+			opacity 0.22s ease,
+			filter 0.22s ease;
+	}
+
+	.wax-tray.is-visible .wax-stick__body {
+		opacity: 1;
+		transform: translateY(12px);
+		transition-delay: calc(var(--stick-i) * 16ms);
+	}
+
+	.wax-tray.is-visible .wax-stick:hover .wax-stick__body,
+	.wax-tray.is-visible .wax-stick:focus-visible .wax-stick__body {
+		transform: translateY(2px);
+		transition-delay: 0ms;
+		filter: drop-shadow(2px 6px 8px rgba(24, 18, 12, 0.26));
+	}
+
+	.wax-tray.is-visible .wax-stick[aria-pressed='true'] .wax-stick__body {
+		transform: translateY(-9px);
+		transition-delay: 0ms;
+		filter: drop-shadow(2px 10px 14px rgba(24, 18, 12, 0.3));
+	}
+
+	.wax-stick__svg {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+
+	/* Real Studio-Photographed Weathered Cardboard Front Sleeve */
+	.wax-tray__sleeve {
+		position: relative;
+		z-index: 3;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.65rem;
+		padding: 0.72rem 0.95rem;
+		filter:
+			drop-shadow(var(--sh-x) var(--sh-y) var(--sh-blur) rgba(17, 15, 13, 0.2))
+			drop-shadow(0 2px 4px rgba(17, 15, 13, 0.1));
+	}
+
+	.wax-tray__sleeve-img {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: fill;
+		z-index: 0;
+		pointer-events: none;
+		user-select: none;
+		-webkit-user-drag: none;
+	}
+
+	.wax-tray__meta {
+		position: relative;
+		z-index: 1;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		min-width: 0;
+	}
+
+	.wax-tray__swatch {
+		width: 8px;
+		height: 8px;
+		border-radius: 999px;
+		flex-shrink: 0;
+		background: transparent;
+		border: 1px solid rgba(36, 30, 22, 0.35);
+		transition: background-color 0.18s ease, border-color 0.18s ease;
+	}
+
+	.wax-tray__swatch.is-filled {
+		border-color: rgba(36, 30, 22, 0.28);
+	}
+
+	.wax-tray__name {
+		font-family: var(--serif);
+		font-style: italic;
+		font-size: 1rem;
+		line-height: 1.1;
+		color: #1F1C18;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.wax-tray__actions {
+		position: relative;
+		z-index: 1;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		flex-shrink: 0;
+	}
+
+	.wax-tray__action {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 26px;
+		height: 26px;
+		padding: 0 0.3rem;
+		border-radius: 3px;
+		font-size: 0.75rem;
+		color: #463F36;
+		transition: color 0.18s ease, background-color 0.18s ease, opacity 0.18s ease;
+	}
+
+	.wax-tray__action[hidden] {
+		display: none;
+	}
+
+	.wax-tray__action--text {
+		padding: 0 0.45rem;
+		font-weight: 450;
+		letter-spacing: 0.01em;
+	}
+
+	.wax-tray__action--scroll {
+		padding: 0 0.58rem;
+		font-weight: 500;
+		color: var(--bg);
+		background: #221E1A;
+		border-radius: 999px;
+	}
+
+	.wax-tray__action--scroll:hover:not(:disabled) {
+		color: var(--bg);
+		background: #36302A;
+	}
+
+	.wax-tray__action:hover:not(:disabled) {
+		color: #111110;
+		background: rgba(32, 26, 18, 0.08);
+	}
+
+	.wax-tray__action:disabled {
+		opacity: 0.34;
+		cursor: default;
+	}
+
+	.wax-tray__divider {
+		width: 1px;
+		height: 13px;
+		background: rgba(36, 30, 22, 0.24);
+		margin-inline: 0.1rem;
+	}
+
+	/* ── Mobile Layout (Hero-pinned hanging vintage box -> clean bottom drawer) ── */
+	@media (max-width: 768px) {
+		.wax-rig {
+			position: absolute;
+			top: 296px;
+			right: 2.35rem;
+			z-index: 35;
+		}
+
+		.wax-hanger {
+			will-change: auto;
+		}
+
+		.wax-pack-btn {
+			/* Aligned to measured eyelet center (49.78% x 8.70%) on 58px x 83.7px box */
+			top: -7.3px;
+			left: -28.9px;
+			width: 58px;
+		}
+
+		.wax-box-photo {
+			width: 58px;
+		}
+
+		.wax-rig[data-open='true'] {
+			z-index: 65;
+		}
+
+		.wax-rig[data-open='true'] .wax-hanger {
+			transform: none !important;
+		}
+
+		.wax-rig[data-open='true'] .wax-thread-canvas {
+			opacity: 0.35;
+		}
+
+		.wax-tray {
+			position: fixed;
+			top: auto;
+			left: 0.75rem;
+			right: 0.75rem;
+			bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+			width: auto;
+			transform-origin: bottom center;
+			transform: translateY(16px);
+		}
+
+		.wax-tray.is-visible {
+			transform: translateY(0);
+		}
+
+		.wax-tray__tab {
+			display: none;
+		}
+
+		.wax-tray__lid-back {
+			top: 10px;
+			height: 66px;
+		}
+
+		.wax-tray__sticks {
+			padding: 8px 8px 0;
+			height: 94px;
+			margin-bottom: -24px;
+			gap: 1px;
+		}
+
+		.wax-stick {
+			height: 86px;
+		}
+
+		.wax-tray__sleeve {
+			padding: 0.65rem 0.8rem;
+			filter:
+				drop-shadow(0 14px 28px rgba(17, 15, 13, 0.22))
+				drop-shadow(0 2px 5px rgba(17, 15, 13, 0.12));
+		}
+
+		.wax-tray__action {
+			min-width: 32px;
+			height: 32px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.wax-pack-btn,
+		.wax-box-photo,
+		.wax-tray,
+		.wax-stick__body {
+			transition-duration: 0.01ms !important;
+			transition-delay: 0ms !important;
+		}
+		.wax-pack-btn:hover .wax-box-photo {
+			transform: none;
+		}
+		.wax-tray.is-visible .wax-stick__body {
+			transform: translateY(10px);
+		}
+		.wax-tray.is-visible .wax-stick[aria-pressed='true'] .wax-stick__body {
+			transform: translateY(-4px);
+		}
+	}
+</style>
+
+<script>
+	import { WAX_STICKS, WaxPaperEngine, createStickCursor, type WaxStick } from '../lib/wax-paper/engine';
+	import { HangingStringPhysics } from '../lib/wax-paper/rope';
+	import { RedThreadRenderer } from '../lib/wax-paper/thread-renderer';
+
+	const rig = document.querySelector<HTMLElement>('[data-wax-rig]');
+	const hanger = document.querySelector<HTMLElement>('[data-wax-hanger]');
+	const threadCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-thread]');
+	const stage = document.querySelector<HTMLElement>('[data-wax-stage]');
+	const openBtn = document.querySelector<HTMLButtonElement>('[data-wax-open]');
+	const tray = document.querySelector<HTMLElement>('[data-wax-tray]');
+	const closeBtn = document.querySelector<HTMLButtonElement>('[data-wax-close]');
+	const scrollBtn = document.querySelector<HTMLButtonElement>('[data-wax-scroll]');
+	const undoBtn = document.querySelector<HTMLButtonElement>('[data-wax-undo]');
+	const clearBtn = document.querySelector<HTMLButtonElement>('[data-wax-clear]');
+	const labelEl = document.querySelector<HTMLElement>('[data-wax-label]');
+	const swatchEl = document.querySelector<HTMLElement>('[data-wax-swatch]');
+	const stickBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-wax-stick]'));
+
+	if (
+		rig &&
+		hanger &&
+		threadCanvas &&
+		stage &&
+		openBtn &&
+		tray &&
+		closeBtn &&
+		scrollBtn &&
+		undoBtn &&
+		clearBtn &&
+		labelEl &&
+		swatchEl
+	) {
+		const sticksById = new Map<string, WaxStick>(WAX_STICKS.map((s) => [s.id, s]));
+		const mobileMql = window.matchMedia('(max-width: 768px)');
+		const touchOnlyMql = window.matchMedia('(pointer: coarse) and (hover: none)');
+		const reducedMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+		let isOpen = false;
+		let hoveredStickId: string | null = null;
+		let closeTimer: number | null = null;
+
+		const isMobile = () => mobileMql.matches;
+		const isTouchOnly = () => touchOnlyMql.matches;
+
+		function getCordLength(): number {
+			if (isMobile()) return 46;
+			return isOpen ? 76 : 164;
+		}
+
+		function syncMobileWallPin() {
+			if (!isMobile()) {
+				rig!.style.top = '';
+				return;
+			}
+			const heroMeta = document.querySelector<HTMLElement>('.lux-hero__meta');
+			if (!heroMeta) return;
+			const rect = heroMeta.getBoundingClientRect();
+			const docTop = Math.round(rect.top + window.scrollY - 16);
+			rig!.style.top = `${docTop}px`;
+		}
+
+		syncMobileWallPin();
+
+		const threadRenderer = new RedThreadRenderer(threadCanvas);
+		threadRenderer.setCompact(isMobile());
+
+		const rope = new HangingStringPhysics({
+			segments: 16,
+			length: getCordLength(),
+			reducedMotion: reducedMql.matches,
+			onFrame(frame) {
+				threadRenderer.render(frame);
+
+				if (isMobile() && isOpen) {
+					hanger!.style.transform = '';
+				} else {
+					hanger!.style.transform = `translate3d(${frame.endX.toFixed(2)}px, ${frame.endY.toFixed(2)}px, 0px) rotate(${frame.angleDeg.toFixed(2)}deg)`;
+				}
+				rig!.style.setProperty('--sh-x', `${frame.shadowX.toFixed(1)}px`);
+				rig!.style.setProperty('--sh-y', `${frame.shadowY.toFixed(1)}px`);
+				rig!.style.setProperty('--sh-blur', `${(frame.shadowBlur * 0.72).toFixed(1)}px`);
+			},
+		});
+
+		const engine = new WaxPaperEngine(stage, ({ strokeCount, activeStickId }) => {
+			undoBtn.disabled = strokeCount === 0;
+			clearBtn.disabled = strokeCount === 0;
+			updateStickUI(activeStickId);
+			updateCursor(activeStickId);
+			updateLabel(hoveredStickId ?? activeStickId);
+		});
+
+		function updateStickUI(activeId: string | null) {
+			for (const btn of stickBtns) {
+				const isActive = btn.dataset.waxStick === activeId;
+				btn.setAttribute('aria-pressed', String(isActive));
+			}
+			const drawing = activeId !== null;
+			document.body.classList.toggle('is-crayon-active', drawing);
+			scrollBtn!.hidden = !(drawing && (isMobile() || isTouchOnly()));
+		}
+
+		function updateCursor(activeId: string | null) {
+			const stick = activeId ? sticksById.get(activeId) : null;
+			if (stick && !isTouchOnly()) {
+				const cursorValue = createStickCursor(stick);
+				document.body.style.cursor = cursorValue;
+				stage!.style.cursor = cursorValue;
+			} else {
+				document.body.style.cursor = '';
+				stage!.style.cursor = '';
+			}
+		}
+
+		function updateLabel(stickId: string | null) {
+			const stick = stickId ? sticksById.get(stickId) : null;
+			if (stick) {
+				labelEl!.textContent = stick.name;
+				swatchEl!.style.backgroundColor = stick.pigment;
+				swatchEl!.classList.add('is-filled');
+			} else {
+				labelEl!.textContent = isMobile() || isTouchOnly() ? 'Tap a crayon' : 'Pick a crayon';
+				swatchEl!.style.backgroundColor = 'transparent';
+				swatchEl!.classList.remove('is-filled');
+			}
+		}
+
+		updateLabel(null);
+
+		function openPack() {
+			if (isOpen) return;
+			isOpen = true;
+			if (closeTimer !== null) {
+				window.clearTimeout(closeTimer);
+				closeTimer = null;
+			}
+			rig!.dataset.open = 'true';
+			openBtn!.setAttribute('aria-expanded', 'true');
+			tray!.hidden = false;
+
+			if (isMobile()) {
+				hanger!.style.transform = '';
+			}
+
+			rope.setLength(getCordLength());
+			rope.setHeavyDamping(true);
+			if (!isMobile()) {
+				rope.impulse(-3.2, 2.2, -0.25);
+			}
+
+			updateLabel(engine.getActiveStick()?.id ?? null);
+
+			requestAnimationFrame(() => {
+				tray!.classList.add('is-visible');
+				if (!isMobile() && !isTouchOnly() && !engine.getActiveStick()) {
+					engine.setActiveStick(WAX_STICKS[0].id);
+				} else {
+					updateLabel(engine.getActiveStick()?.id ?? null);
+				}
+			});
+		}
+
+		function closePack(restoreFocus = false) {
+			if (!isOpen) return;
+			isOpen = false;
+			hoveredStickId = null;
+			engine.setActiveStick(null);
+			rig!.dataset.open = 'false';
+			openBtn!.setAttribute('aria-expanded', 'false');
+			tray!.classList.remove('is-visible');
+
+			rope.setHeavyDamping(false);
+			rope.setLength(getCordLength());
+			rope.impulse(3.8, 3.6, 0.35);
+
+			closeTimer = window.setTimeout(() => {
+				if (!isOpen) tray!.hidden = true;
+			}, 260);
+
+			if (restoreFocus) {
+				openBtn!.focus();
+			}
+		}
+
+		/* ── Grab, Drag & Swing on the Closed Hanging Box vs Click to Open ──── */
+		let dragState: {
+			pointerId: number;
+			startClientX: number;
+			startClientY: number;
+			lastClientX: number;
+			lastClientY: number;
+			lastTime: number;
+			vx: number;
+			vy: number;
+			isDragging: boolean;
+		} | null = null;
+		let suppressNextClick = false;
+
+		function clientToLocalRig(clientX: number, clientY: number): { x: number; y: number } {
+			const rect = rig!.getBoundingClientRect();
+			return { x: clientX - rect.left, y: clientY - rect.top };
+		}
+
+		openBtn.addEventListener('pointerdown', (e) => {
+			if (isOpen || (e.button !== 0 && e.pointerType === 'mouse')) return;
+			dragState = {
+				pointerId: e.pointerId,
+				startClientX: e.clientX,
+				startClientY: e.clientY,
+				lastClientX: e.clientX,
+				lastClientY: e.clientY,
+				lastTime: performance.now(),
+				vx: 0,
+				vy: 0,
+				isDragging: false,
+			};
+			try {
+				openBtn.setPointerCapture(e.pointerId);
+			} catch {
+				// Ignore synthetic events
+			}
+		});
+
+		openBtn.addEventListener('pointermove', (e) => {
+			if (!dragState || e.pointerId !== dragState.pointerId) return;
+			const moved = Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY);
+			const now = performance.now();
+			const dt = Math.max(8, now - dragState.lastTime);
+			dragState.vx = ((e.clientX - dragState.lastClientX) / dt) * 16;
+			dragState.vy = ((e.clientY - dragState.lastClientY) / dt) * 16;
+			dragState.lastClientX = e.clientX;
+			dragState.lastClientY = e.clientY;
+			dragState.lastTime = now;
+
+			if (!dragState.isDragging && moved > 6 && !reducedMql.matches) {
+				dragState.isDragging = true;
+				const local = clientToLocalRig(e.clientX, e.clientY);
+				rope.startDrag(local.x, local.y - 42);
+			}
+
+			if (dragState.isDragging) {
+				const local = clientToLocalRig(e.clientX, e.clientY);
+				rope.moveDrag(local.x, local.y - 42);
+			}
+		});
+
+		function finishBoxPointer(e: PointerEvent) {
+			if (!dragState || e.pointerId !== dragState.pointerId) return;
+			const wasDragging = dragState.isDragging;
+			const vx = dragState.vx;
+			const vy = dragState.vy;
+			dragState = null;
+
+			try {
+				if (openBtn!.hasPointerCapture(e.pointerId)) {
+					openBtn!.releasePointerCapture(e.pointerId);
+				}
+			} catch {
+				// Ignore
+			}
+
+			if (wasDragging) {
+				suppressNextClick = true;
+				rope.endDrag(vx * 0.85, vy * 0.85);
+				window.setTimeout(() => {
+					suppressNextClick = false;
+				}, 80);
+			}
+		}
+
+		openBtn.addEventListener('pointerup', finishBoxPointer);
+		openBtn.addEventListener('pointercancel', finishBoxPointer);
+
+		let lastHoverX = 0;
+		openBtn.addEventListener('pointerenter', (e) => {
+			if (isOpen || dragState) return;
+			const dir = e.clientX >= lastHoverX ? 1 : -1;
+			rope.impulse(dir * 2.6, 0.4, dir * 0.24);
+		});
+		window.addEventListener(
+			'pointermove',
+			(e) => {
+				lastHoverX = e.clientX;
+			},
+			{ passive: true }
+		);
+
+		openBtn.addEventListener('click', () => {
+			if (suppressNextClick) return;
+			openPack();
+		});
+
+		closeBtn.addEventListener('click', () => closePack(true));
+		scrollBtn.addEventListener('click', () => engine.setActiveStick(null));
+		undoBtn.addEventListener('click', () => engine.undo());
+		clearBtn.addEventListener('click', () => engine.clear());
+
+		/* ── Scroll Inertia Coupling ────────────────────────────────────────── */
+		let lastScrollY = window.scrollY;
+		let lastScrollTime = performance.now();
+		window.addEventListener(
+			'scroll',
+			() => {
+				const now = performance.now();
+				const dy = window.scrollY - lastScrollY;
+				const dt = Math.max(12, now - lastScrollTime);
+				lastScrollY = window.scrollY;
+				lastScrollTime = now;
+
+				if (Math.abs(dy) < 1) return;
+				const vel = dy / dt;
+				const scale = isOpen ? 0.2 : 1.0;
+				const swayX = Math.sin(now * 0.008) * Math.min(2.8, Math.abs(vel) * 1.45) + vel * 0.65;
+				const bobY = Math.max(-5.5, Math.min(5.5, vel * 2.2));
+				rope.impulse(swayX * scale, bobY * scale, swayX * 0.045 * scale);
+			},
+			{ passive: true }
+		);
+
+		/* ── Sync Mobile Pin, Cord Length & Thread Resolution ───────────────── */
+		const handleLayoutSync = () => {
+			syncMobileWallPin();
+			threadRenderer.configureResolution();
+			threadRenderer.setCompact(isMobile());
+			rope.setLength(getCordLength());
+			updateStickUI(engine.getActiveStick()?.id ?? null);
+			updateLabel(hoveredStickId ?? engine.getActiveStick()?.id ?? null);
+		};
+		window.addEventListener('resize', handleLayoutSync, { passive: true });
+		mobileMql.addEventListener('change', handleLayoutSync);
+
+		/* ── Stick Selection & Hover Pigment Readout ────────────────────────── */
+		for (const btn of stickBtns) {
+			const id = btn.dataset.waxStick;
+			if (!id) continue;
+
+			btn.addEventListener('click', () => {
+				const current = engine.getActiveStick()?.id ?? null;
+				engine.setActiveStick(current === id ? null : id);
+			});
+
+			btn.addEventListener('pointerenter', () => {
+				hoveredStickId = id;
+				updateLabel(id);
+			});
+
+			btn.addEventListener('pointerleave', () => {
+				if (hoveredStickId === id) {
+					hoveredStickId = null;
+					updateLabel(engine.getActiveStick()?.id ?? null);
+				}
+			});
+
+			btn.addEventListener('focus', () => {
+				hoveredStickId = id;
+				updateLabel(id);
+			});
+
+			btn.addEventListener('blur', () => {
+				if (hoveredStickId === id) {
+					hoveredStickId = null;
+					updateLabel(engine.getActiveStick()?.id ?? null);
+				}
+			});
+		}
+
+		/* ── Keyboard Shortcuts (⌘Z Undo, Esc Put Down / Close) ────────────── */
+		document.addEventListener('keydown', (e) => {
+			if (document.body.classList.contains('is-modal-open')) return;
+
+			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+				if (engine.getStrokeCount() > 0 && (isOpen || engine.getActiveStick())) {
+					e.preventDefault();
+					engine.undo();
+				}
+				return;
+			}
+
+			if (e.key === 'Escape' && isOpen) {
+				if (engine.getActiveStick()) {
+					engine.setActiveStick(null);
+				} else {
+					closePack(true);
+				}
+			}
+		});
+	}
+</script>
