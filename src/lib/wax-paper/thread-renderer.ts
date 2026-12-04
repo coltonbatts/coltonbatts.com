@@ -63,16 +63,25 @@ function buildFiberTable(count: number): FiberSpec[] {
  *   cinched bottom knot with frayed tail ends through the box eyelet.
  */
 export class RedThreadRenderer {
-	public static readonly WIDTH = 600;
-	public static readonly HEIGHT = 460;
-	public static readonly ORIGIN_X = 300;
-	public static readonly ORIGIN_Y = 56;
+	public static readonly DESKTOP_WIDTH = 600;
+	public static readonly DESKTOP_HEIGHT = 460;
+	public static readonly DESKTOP_ORIGIN_X = 300;
+	public static readonly DESKTOP_ORIGIN_Y = 56;
+
+	public static readonly MOBILE_WIDTH = 240;
+	public static readonly MOBILE_HEIGHT = 220;
+	public static readonly MOBILE_ORIGIN_X = 208;
+	public static readonly MOBILE_ORIGIN_Y = 40;
 
 	private readonly canvas: HTMLCanvasElement;
 	private readonly ctx: CanvasRenderingContext2D | null;
 	private readonly fibers: FiberSpec[];
 	private dpr = 0;
 	private compact = false;
+	private viewWidth = RedThreadRenderer.DESKTOP_WIDTH;
+	private viewHeight = RedThreadRenderer.DESKTOP_HEIGHT;
+	private originX = RedThreadRenderer.DESKTOP_ORIGIN_X;
+	private originY = RedThreadRenderer.DESKTOP_ORIGIN_Y;
 	private thickness = 2.6;
 
 	constructor(canvas: HTMLCanvasElement) {
@@ -83,18 +92,29 @@ export class RedThreadRenderer {
 	}
 
 	public setCompact(compact: boolean): void {
+		const changed = this.compact !== compact;
 		this.compact = compact;
 		this.thickness = compact ? 2.05 : 2.6;
+		this.viewWidth = compact ? RedThreadRenderer.MOBILE_WIDTH : RedThreadRenderer.DESKTOP_WIDTH;
+		this.viewHeight = compact ? RedThreadRenderer.MOBILE_HEIGHT : RedThreadRenderer.DESKTOP_HEIGHT;
+		this.originX = compact ? RedThreadRenderer.MOBILE_ORIGIN_X : RedThreadRenderer.DESKTOP_ORIGIN_X;
+		this.originY = compact ? RedThreadRenderer.MOBILE_ORIGIN_Y : RedThreadRenderer.DESKTOP_ORIGIN_Y;
+		if (changed) {
+			this.dpr = 0;
+			this.configureResolution();
+		}
 	}
 
 	public configureResolution(): void {
 		const nextDpr = Math.min(window.devicePixelRatio || 1, 3);
-		if (nextDpr === this.dpr && this.canvas.width > 0) return;
+		const expectedW = Math.round(this.viewWidth * nextDpr);
+		const expectedH = Math.round(this.viewHeight * nextDpr);
+		if (nextDpr === this.dpr && this.canvas.width === expectedW && this.canvas.height === expectedH) return;
 		this.dpr = nextDpr;
-		this.canvas.width = Math.round(RedThreadRenderer.WIDTH * this.dpr);
-		this.canvas.height = Math.round(RedThreadRenderer.HEIGHT * this.dpr);
-		this.canvas.style.width = `${RedThreadRenderer.WIDTH}px`;
-		this.canvas.style.height = `${RedThreadRenderer.HEIGHT}px`;
+		this.canvas.width = expectedW;
+		this.canvas.height = expectedH;
+		this.canvas.style.width = `${this.viewWidth}px`;
+		this.canvas.style.height = `${this.viewHeight}px`;
 	}
 
 	public render(frame: RopeFrame): void {
@@ -103,8 +123,8 @@ export class RedThreadRenderer {
 
 		ctx.save();
 		ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-		ctx.clearRect(0, 0, RedThreadRenderer.WIDTH, RedThreadRenderer.HEIGHT);
-		ctx.translate(RedThreadRenderer.ORIGIN_X, RedThreadRenderer.ORIGIN_Y);
+		ctx.clearRect(0, 0, this.viewWidth, this.viewHeight);
+		ctx.translate(this.originX, this.originY);
 
 		const samples = this.sampleSpline(frame.points, 0.85);
 		if (samples.length < 2) {

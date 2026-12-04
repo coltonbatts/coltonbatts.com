@@ -1,7 +1,28 @@
 ---
 import studioWaxBox from '../assets/wax/studio-wax-box.webp';
 import studioWaxSleeve from '../assets/wax/studio-wax-sleeve.webp';
+import stickSafelightRed from '../assets/wax/stick-safelight-red.webp';
+import stickYellowOchre from '../assets/wax/stick-yellow-ochre.webp';
+import stickVerdigris from '../assets/wax/stick-verdigris.webp';
+import stickPrussianCobalt from '../assets/wax/stick-prussian-cobalt.webp';
+import stickCottonCandy from '../assets/wax/stick-cotton-candy.webp';
+import stickBurntUmber from '../assets/wax/stick-burnt-umber.webp';
+import stickLampCharcoal from '../assets/wax/stick-lamp-charcoal.webp';
+import stickChalkWhite from '../assets/wax/stick-chalk-white.webp';
+import stickGumEraser from '../assets/wax/stick-gum-eraser.webp';
 import { WAX_STICKS } from '../lib/wax-paper/engine';
+
+const stickPhotos: Record<string, ImageMetadata> = {
+	'safelight-red': stickSafelightRed,
+	'yellow-ochre': stickYellowOchre,
+	'verdigris': stickVerdigris,
+	'prussian-cobalt': stickPrussianCobalt,
+	'cotton-candy': stickCottonCandy,
+	'burnt-umber': stickBurntUmber,
+	'lamp-charcoal': stickLampCharcoal,
+	'chalk-white': stickChalkWhite,
+	'gum-eraser': stickGumEraser,
+};
 ---
 
 <!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
@@ -46,7 +67,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 			/>
 		</button>
 
-		<!-- Open Atelier Tray (tethered to red thread on desktop; detaches to bottom drawer on mobile) -->
+		<!-- Open Weathered Cardboard Tray (tethered on desktop; clean bottom dock on mobile; zero text) -->
 		<div id="wax-tray" class="wax-tray" data-wax-tray hidden>
 			<div class="wax-tray__tab" aria-hidden="true">
 				<span class="wax-tray__grommet"></span>
@@ -55,91 +76,41 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 			<div class="wax-tray__lid-back" aria-hidden="true"></div>
 
 			<div class="wax-tray__sticks" role="group" aria-label="Choose a wax crayon or eraser">
-				{WAX_STICKS.map((stick, index) => (
-					<button
-						type="button"
-						class:list={[
-							'wax-stick',
-							{
-								'wax-stick--eraser': stick.isEraser,
-								'wax-stick--light': stick.isLight,
-							},
-						]}
-						data-wax-stick={stick.id}
-						data-wax-name={stick.name}
-						aria-pressed="false"
-						aria-label={stick.isEraser ? 'Gum Eraser' : `${stick.name} wax crayon`}
-						style={`--stick-i: ${index}; --pigment: ${stick.pigment}; --shade: ${stick.shade}; --highlight: ${stick.highlight}; --wrapper: ${stick.wrapper}; --band: ${stick.band};`}
-					>
-						<span class="wax-stick__body" aria-hidden="true">
-							{stick.isEraser ? (
-								<svg class="wax-stick__svg" viewBox="0 0 28 96" fill="none" xmlns="http://www.w3.org/2000/svg">
-									<defs>
-										<linearGradient id={`er-cyl-${index}`} x1="5" y1="0" x2="23" y2="0" gradientUnits="userSpaceOnUse">
-											<stop offset="0%" stop-color="#D7BCB0" />
-											<stop offset="28%" stop-color="#F5E7E0" />
-											<stop offset="68%" stop-color="#E5CEC3" />
-											<stop offset="100%" stop-color="#BA9D90" />
-										</linearGradient>
-										<linearGradient id={`er-wrap-${index}`} x1="4" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse">
-											<stop offset="0%" stop-color="#DDD5C5" />
-											<stop offset="30%" stop-color="#F5EFE3" />
-											<stop offset="76%" stop-color="#E7DEC9" />
-											<stop offset="100%" stop-color="#C9BEA8" />
-										</linearGradient>
-									</defs>
-									<!-- Softly worn beveled gum eraser -->
-									<path d="M5.2 10.5C5.2 7.4 7.5 5.2 10.5 5.2H17.5C20.5 5.2 22.8 7.4 22.8 10.5V32H5.2V10.5Z" fill={`url(#er-cyl-${index})`} />
-									<path d="M5.2 10.5C5.2 7.4 7.5 5.2 10.5 5.2H17.5C20.5 5.2 22.8 7.4 22.8 10.5V32H5.2V10.5Z" stroke="#4D3D35" stroke-opacity="0.16" stroke-width="0.65" />
-									<!-- Aged paper sleeve -->
-									<rect x="4" y="30" width="20" height="64" rx="1" fill={`url(#er-wrap-${index})`} />
-									<rect x="4" y="30" width="20" height="64" rx="1" stroke="#362F26" stroke-opacity="0.22" stroke-width="0.75" />
-									<line x1="4.4" y1="36.5" x2="23.6" y2="36.5" stroke="#5B5348" stroke-opacity="0.48" stroke-width="0.9" />
-									<line x1="4.4" y1="39.5" x2="23.6" y2="39.5" stroke="#5B5348" stroke-opacity="0.24" stroke-width="0.65" />
-									<rect x="12.5" y="48" width="3" height="24" rx="1.5" fill="#C9A89B" fill-opacity="0.72" />
-									<line x1="4.4" y1="84" x2="23.6" y2="84" stroke="#5B5348" stroke-opacity="0.35" stroke-width="0.85" />
-								</svg>
-							) : (
-								<svg class="wax-stick__svg" viewBox="0 0 28 96" fill="none" xmlns="http://www.w3.org/2000/svg">
-									<defs>
-										<linearGradient id={`wx-tip-${index}`} x1="5" y1="0" x2="23" y2="0" gradientUnits="userSpaceOnUse">
-											<stop offset="0%" stop-color="var(--shade)" />
-											<stop offset="28%" stop-color="var(--highlight)" />
-											<stop offset="56%" stop-color="var(--pigment)" />
-											<stop offset="100%" stop-color="var(--shade)" />
-										</linearGradient>
-										<linearGradient id={`wx-wrap-${index}`} x1="4" y1="0" x2="24" y2="0" gradientUnits="userSpaceOnUse">
-											<stop offset="0%" stop-color="#D4C9B3" />
-											<stop offset="28%" stop-color="#F2EAD9" />
-											<stop offset="72%" stop-color="#E5DAC3" />
-											<stop offset="100%" stop-color="#C6B89E" />
-										</linearGradient>
-									</defs>
-									<!-- Slightly used, softly rounded conical wax tip -->
-									<path d="M11.6 5.2C12.3 3.7 15.7 3.7 16.4 5.2L22.5 28.2H5.5L11.6 5.2Z" fill={`url(#wx-tip-${index})`} />
-									<path d="M11.6 5.2C12.3 3.7 15.7 3.7 16.4 5.2L22.5 28.2H5.5L11.6 5.2Z" stroke="#221C16" stroke-opacity={stick.isLight ? '0.24' : '0.12'} stroke-width="0.65" />
-									<!-- Subtle glossy wax sheen streak on left face -->
-									<path d="M12.3 6.2L9.4 26.8H7.8L11.5 6.4Z" fill="#FFFFFF" fill-opacity={stick.isLight ? '0.55' : '0.22'} />
-									<!-- Molded wax collar -->
-									<rect x="4.5" y="27.2" width="19" height="4.8" fill={`url(#wx-tip-${index})`} />
-									<line x1="4.5" y1="27.4" x2="23.5" y2="27.4" stroke="#1E1813" stroke-opacity="0.18" stroke-width="0.6" />
-									<!-- Aged cream-parchment studio paper wrapper -->
-									<rect x="4" y="31.4" width="20" height="62.6" rx="1" fill={`url(#wx-wrap-${index})`} />
-									<rect x="4" y="31.4" width="20" height="62.6" rx="1" stroke="#362F26" stroke-opacity="0.22" stroke-width="0.75" />
-									<!-- Classic pigment color band & weathered ink rings -->
-									<rect x="4.4" y="35.8" width="19.2" height="5.2" fill={`url(#wx-tip-${index})`} fill-opacity="0.92" />
-									<line x1="4.4" y1="43.8" x2="23.6" y2="43.8" stroke="var(--band)" stroke-width="1.05" stroke-opacity="0.74" />
-									<line x1="4.4" y1="46.4" x2="23.6" y2="46.4" stroke="var(--band)" stroke-width="0.65" stroke-opacity="0.4" />
-									<ellipse cx="14" cy="63" rx="3.2" ry="7.4" stroke={stick.isLight ? '#7A7265' : 'var(--pigment)'} stroke-width="1" stroke-opacity="0.66" />
-									<line x1="4.4" y1="82" x2="23.6" y2="82" stroke="var(--band)" stroke-width="0.85" stroke-opacity="0.52" />
-								</svg>
-							)}
-						</span>
-					</button>
-				))}
+				{WAX_STICKS.map((stick, index) => {
+					const photo = stickPhotos[stick.id];
+					return (
+						<button
+							type="button"
+							class:list={[
+								'wax-stick',
+								{
+									'wax-stick--eraser': stick.isEraser,
+									'wax-stick--light': stick.isLight,
+								},
+							]}
+							data-wax-stick={stick.id}
+							aria-pressed="false"
+							aria-label={stick.isEraser ? 'Gum Eraser' : `${stick.name} crayon`}
+							title={stick.name}
+							style={`--stick-i: ${index};`}
+						>
+							<span class="wax-stick__body" aria-hidden="true">
+								<img
+									src={photo.src}
+									width={photo.width}
+									height={photo.height}
+									alt=""
+									class="wax-stick__img"
+									draggable="false"
+									decoding="async"
+								/>
+							</span>
+						</button>
+					);
+				})}
 			</div>
 
-			<!-- Real Studio-Photographed Weathered Vintage Cardboard Front Pocket -->
+			<!-- Real Studio-Photographed Weathered Cardboard Front Sleeve (icons only, no words) -->
 			<div class="wax-tray__sleeve">
 				<img
 					src={studioWaxSleeve.src}
@@ -150,9 +121,9 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 					aria-hidden="true"
 					draggable="false"
 				/>
-				<div class="wax-tray__meta">
-					<span class="wax-tray__swatch" data-wax-swatch aria-hidden="true"></span>
-					<span class="wax-tray__name" data-wax-label>Pick a crayon</span>
+
+				<div class="wax-tray__meta" aria-hidden="true">
+					<span class="wax-tray__swatch" data-wax-swatch></span>
 				</div>
 
 				<div class="wax-tray__actions">
@@ -162,8 +133,11 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 						data-wax-scroll
 						hidden
 						aria-label="Put crayon down to scroll"
+						title="Scroll page"
 					>
-						Scroll
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M8 2.5V13.5M8 2.5L5.2 5.3M8 2.5L10.8 5.3M8 13.5L5.2 10.7M8 13.5L10.8 10.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+						</svg>
 					</button>
 
 					<button
@@ -174,7 +148,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 						aria-label="Undo last stroke"
 						title="Undo (⌘Z)"
 					>
-						<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 							<path d="M4.5 6.5H10.5C12.433 6.5 14 8.067 14 10C14 11.933 12.433 13.5 10.5 13.5H7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
 							<path d="M6.8 4L4.2 6.5L6.8 9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
 						</svg>
@@ -182,12 +156,15 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 
 					<button
 						type="button"
-						class="wax-tray__action wax-tray__action--text"
+						class="wax-tray__action"
 						data-wax-clear
 						disabled
-						aria-label="Clear drawing from paper"
+						aria-label="Clear drawing from page"
+						title="Clear page"
 					>
-						Clear
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M3 4.5H13M6 4.5V3.2C6 2.81 6.31 2.5 6.7 2.5H9.3C9.69 2.5 10 2.81 10 3.2V4.5M4.5 4.5L5.1 12.6C5.14 13.11 5.56 13.5 6.08 13.5H9.92C10.44 13.5 10.86 13.11 10.9 12.6L11.5 4.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+						</svg>
 					</button>
 
 					<span class="wax-tray__divider" aria-hidden="true"></span>
@@ -196,10 +173,10 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 						type="button"
 						class="wax-tray__action"
 						data-wax-close
-						aria-label="Close crayon pack"
-						title="Close pack (Esc)"
+						aria-label="Close crayon box"
+						title="Close (Esc)"
 					>
-						<svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 							<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
 						</svg>
 					</button>
@@ -278,7 +255,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		will-change: transform;
 	}
 
-	/* ── Closed Real Studio-Photographed Beat-Up Vintage Crayon Box ───────── */
+	/* ── Closed Real Studio-Photographed Beat-Up Vintage "DRAW" Box ──────── */
 	.wax-pack-btn {
 		position: absolute;
 		/* Aligned to measured eyelet center (49.78% x 8.70%) on 82px x 118.3px box */
@@ -318,14 +295,14 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		transform: scale(1.022);
 	}
 
-	/* ── Opened Atelier Tray (tethered to red thread on desktop) ──────────── */
+	/* ── Opened Weathered Tray (tethered to red thread on desktop) ────────── */
 	.wax-tray {
 		position: absolute;
 		top: -7px;
-		left: -308px;
-		width: 362px;
+		left: -304px;
+		width: 356px;
 		pointer-events: auto;
-		transform-origin: 308px 7px;
+		transform-origin: 304px 7px;
 		opacity: 0;
 		transform: translateY(-6px) scale(0.92);
 		transition:
@@ -342,7 +319,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 	.wax-tray__tab {
 		position: absolute;
 		top: 0;
-		left: 295px;
+		left: 291px;
 		width: 26px;
 		height: 17px;
 		background: linear-gradient(180deg, #E8DCC4 0%, #D9CAAF 100%);
@@ -374,34 +351,36 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		left: 7px;
 		right: 7px;
 		top: 15px;
-		height: 76px;
+		height: 86px;
 		background: linear-gradient(180deg, #D5C8AF 0%, #C6B69A 100%);
 		border: 1px solid rgba(58, 45, 28, 0.24);
 		border-bottom: 0;
 		border-radius: 3px 3px 0 0;
 		box-shadow:
-			inset 0 10px 22px rgba(32, 24, 14, 0.18),
+			inset 0 10px 22px rgba(32, 24, 14, 0.2),
 			0 4px 12px rgba(17, 15, 13, 0.08);
 		z-index: 1;
 	}
 
+	/* Clipped crayon slot bay so real tall crayons emerge physically from inside the box */
 	.wax-tray__sticks {
 		position: relative;
 		z-index: 2;
 		display: grid;
 		grid-template-columns: repeat(9, minmax(0, 1fr));
-		align-items: end;
-		gap: 2px;
-		padding: 14px 14px 0;
-		height: 114px;
-		margin-bottom: -30px;
+		align-items: start;
+		gap: 3px;
+		padding: 18px 14px 0;
+		height: 118px;
+		margin-bottom: -24px;
+		overflow: hidden;
 	}
 
 	/* Outer button stays anchored so hover never shifts pointer target */
 	.wax-stick {
 		position: relative;
 		display: flex;
-		align-items: flex-end;
+		align-items: flex-start;
 		justify-content: center;
 		height: 100px;
 		padding: 0;
@@ -412,10 +391,10 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 	.wax-stick__body {
 		display: block;
 		width: 100%;
-		max-width: 29px;
-		transform: translateY(24px);
+		max-width: 27px;
+		transform: translateY(34px);
 		opacity: 0;
-		filter: drop-shadow(1px 3px 4px rgba(24, 18, 12, 0.22));
+		filter: drop-shadow(1px 3px 4px rgba(24, 18, 12, 0.24));
 		transition:
 			transform 0.34s cubic-bezier(0.16, 1, 0.3, 1),
 			opacity 0.22s ease,
@@ -424,27 +403,29 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 
 	.wax-tray.is-visible .wax-stick__body {
 		opacity: 1;
-		transform: translateY(12px);
+		transform: translateY(20px);
 		transition-delay: calc(var(--stick-i) * 16ms);
 	}
 
 	.wax-tray.is-visible .wax-stick:hover .wax-stick__body,
 	.wax-tray.is-visible .wax-stick:focus-visible .wax-stick__body {
-		transform: translateY(2px);
+		transform: translateY(10px);
 		transition-delay: 0ms;
-		filter: drop-shadow(2px 6px 8px rgba(24, 18, 12, 0.26));
+		filter: drop-shadow(2px 6px 8px rgba(24, 18, 12, 0.28));
 	}
 
 	.wax-tray.is-visible .wax-stick[aria-pressed='true'] .wax-stick__body {
-		transform: translateY(-9px);
+		transform: translateY(-2px);
 		transition-delay: 0ms;
-		filter: drop-shadow(2px 10px 14px rgba(24, 18, 12, 0.3));
+		filter: drop-shadow(2px 10px 14px rgba(24, 18, 12, 0.32));
 	}
 
-	.wax-stick__svg {
+	.wax-stick__img {
 		display: block;
 		width: 100%;
 		height: auto;
+		user-select: none;
+		-webkit-user-drag: none;
 	}
 
 	/* Real Studio-Photographed Weathered Cardboard Front Sleeve */
@@ -454,10 +435,10 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.65rem;
-		padding: 0.72rem 0.95rem;
+		gap: 0.5rem;
+		padding: 0.62rem 0.9rem;
 		filter:
-			drop-shadow(var(--sh-x) var(--sh-y) var(--sh-blur) rgba(17, 15, 13, 0.2))
+			drop-shadow(var(--sh-x) var(--sh-y) var(--sh-blur) rgba(17, 15, 13, 0.22))
 			drop-shadow(0 2px 4px rgba(17, 15, 13, 0.1));
 	}
 
@@ -478,33 +459,22 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		z-index: 1;
 		display: flex;
 		align-items: center;
-		gap: 0.5rem;
-		min-width: 0;
+		padding-left: 0.1rem;
 	}
 
 	.wax-tray__swatch {
-		width: 8px;
-		height: 8px;
+		width: 10px;
+		height: 10px;
 		border-radius: 999px;
 		flex-shrink: 0;
 		background: transparent;
-		border: 1px solid rgba(36, 30, 22, 0.35);
-		transition: background-color 0.18s ease, border-color 0.18s ease;
+		border: 1px solid rgba(36, 30, 22, 0.32);
+		transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
 	}
 
 	.wax-tray__swatch.is-filled {
 		border-color: rgba(36, 30, 22, 0.28);
-	}
-
-	.wax-tray__name {
-		font-family: var(--serif);
-		font-style: italic;
-		font-size: 1rem;
-		line-height: 1.1;
-		color: #1F1C18;
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		transform: scale(1.06);
 	}
 
 	.wax-tray__actions {
@@ -512,7 +482,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		z-index: 1;
 		display: inline-flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: 0.25rem;
 		flex-shrink: 0;
 	}
 
@@ -520,12 +490,11 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		min-width: 26px;
-		height: 26px;
-		padding: 0 0.3rem;
-		border-radius: 3px;
-		font-size: 0.75rem;
-		color: #463F36;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border-radius: 4px;
+		color: #423B32;
 		transition: color 0.18s ease, background-color 0.18s ease, opacity 0.18s ease;
 	}
 
@@ -533,23 +502,15 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		display: none;
 	}
 
-	.wax-tray__action--text {
-		padding: 0 0.45rem;
-		font-weight: 450;
-		letter-spacing: 0.01em;
-	}
-
 	.wax-tray__action--scroll {
-		padding: 0 0.58rem;
-		font-weight: 500;
 		color: var(--bg);
-		background: #221E1A;
+		background: #231F1B;
 		border-radius: 999px;
 	}
 
 	.wax-tray__action--scroll:hover:not(:disabled) {
 		color: var(--bg);
-		background: #36302A;
+		background: #38322C;
 	}
 
 	.wax-tray__action:hover:not(:disabled) {
@@ -558,24 +519,33 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 	}
 
 	.wax-tray__action:disabled {
-		opacity: 0.34;
+		opacity: 0.3;
 		cursor: default;
 	}
 
 	.wax-tray__divider {
 		width: 1px;
-		height: 13px;
+		height: 14px;
 		background: rgba(36, 30, 22, 0.24);
-		margin-inline: 0.1rem;
+		margin-inline: 0.12rem;
 	}
 
-	/* ── Mobile Layout (Hero-pinned hanging vintage box -> clean bottom drawer) ── */
+	/* ── Mobile Layout (Zero horizontal overflow; hero-pinned -> bottom drawer) ── */
 	@media (max-width: 768px) {
 		.wax-rig {
 			position: absolute;
 			top: 296px;
 			right: 2.35rem;
 			z-index: 35;
+		}
+
+		/* Compact canvas bounds match RedThreadRenderer mobile origin (208, 40) so
+		   nothing ever extends past the right edge of narrow mobile viewports */
+		.wax-thread-canvas {
+			left: -208px;
+			top: -40px;
+			width: 240px;
+			height: 220px;
 		}
 
 		.wax-hanger {
@@ -625,31 +595,31 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		}
 
 		.wax-tray__lid-back {
-			top: 10px;
-			height: 66px;
+			top: 12px;
+			height: 76px;
 		}
 
 		.wax-tray__sticks {
-			padding: 8px 8px 0;
-			height: 94px;
-			margin-bottom: -24px;
-			gap: 1px;
+			padding: 14px 10px 0;
+			height: 106px;
+			margin-bottom: -22px;
+			gap: 2px;
 		}
 
 		.wax-stick {
-			height: 86px;
+			height: 92px;
 		}
 
 		.wax-tray__sleeve {
-			padding: 0.65rem 0.8rem;
+			padding: 0.56rem 0.78rem;
 			filter:
 				drop-shadow(0 14px 28px rgba(17, 15, 13, 0.22))
 				drop-shadow(0 2px 5px rgba(17, 15, 13, 0.12));
 		}
 
 		.wax-tray__action {
-			min-width: 32px;
-			height: 32px;
+			width: 34px;
+			height: 34px;
 		}
 	}
 
@@ -665,10 +635,10 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 			transform: none;
 		}
 		.wax-tray.is-visible .wax-stick__body {
-			transform: translateY(10px);
+			transform: translateY(18px);
 		}
 		.wax-tray.is-visible .wax-stick[aria-pressed='true'] .wax-stick__body {
-			transform: translateY(-4px);
+			transform: translateY(4px);
 		}
 	}
 </style>
@@ -688,7 +658,6 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 	const scrollBtn = document.querySelector<HTMLButtonElement>('[data-wax-scroll]');
 	const undoBtn = document.querySelector<HTMLButtonElement>('[data-wax-undo]');
 	const clearBtn = document.querySelector<HTMLButtonElement>('[data-wax-clear]');
-	const labelEl = document.querySelector<HTMLElement>('[data-wax-label]');
 	const swatchEl = document.querySelector<HTMLElement>('[data-wax-swatch]');
 	const stickBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-wax-stick]'));
 
@@ -703,7 +672,6 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		scrollBtn &&
 		undoBtn &&
 		clearBtn &&
-		labelEl &&
 		swatchEl
 	) {
 		const sticksById = new Map<string, WaxStick>(WAX_STICKS.map((s) => [s.id, s]));
@@ -763,7 +731,7 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 			clearBtn.disabled = strokeCount === 0;
 			updateStickUI(activeStickId);
 			updateCursor(activeStickId);
-			updateLabel(hoveredStickId ?? activeStickId);
+			updateSwatch(hoveredStickId ?? activeStickId);
 		});
 
 		function updateStickUI(activeId: string | null) {
@@ -788,20 +756,18 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 			}
 		}
 
-		function updateLabel(stickId: string | null) {
+		function updateSwatch(stickId: string | null) {
 			const stick = stickId ? sticksById.get(stickId) : null;
 			if (stick) {
-				labelEl!.textContent = stick.name;
 				swatchEl!.style.backgroundColor = stick.pigment;
 				swatchEl!.classList.add('is-filled');
 			} else {
-				labelEl!.textContent = isMobile() || isTouchOnly() ? 'Tap a crayon' : 'Pick a crayon';
 				swatchEl!.style.backgroundColor = 'transparent';
 				swatchEl!.classList.remove('is-filled');
 			}
 		}
 
-		updateLabel(null);
+		updateSwatch(null);
 
 		function openPack() {
 			if (isOpen) return;
@@ -824,14 +790,12 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 				rope.impulse(-3.2, 2.2, -0.25);
 			}
 
-			updateLabel(engine.getActiveStick()?.id ?? null);
-
 			requestAnimationFrame(() => {
 				tray!.classList.add('is-visible');
 				if (!isMobile() && !isTouchOnly() && !engine.getActiveStick()) {
 					engine.setActiveStick(WAX_STICKS[0].id);
 				} else {
-					updateLabel(engine.getActiveStick()?.id ?? null);
+					updateSwatch(engine.getActiveStick()?.id ?? null);
 				}
 			});
 		}
@@ -996,16 +960,16 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 		/* ── Sync Mobile Pin, Cord Length & Thread Resolution ───────────────── */
 		const handleLayoutSync = () => {
 			syncMobileWallPin();
-			threadRenderer.configureResolution();
 			threadRenderer.setCompact(isMobile());
+			threadRenderer.configureResolution();
 			rope.setLength(getCordLength());
 			updateStickUI(engine.getActiveStick()?.id ?? null);
-			updateLabel(hoveredStickId ?? engine.getActiveStick()?.id ?? null);
+			updateSwatch(hoveredStickId ?? engine.getActiveStick()?.id ?? null);
 		};
 		window.addEventListener('resize', handleLayoutSync, { passive: true });
 		mobileMql.addEventListener('change', handleLayoutSync);
 
-		/* ── Stick Selection & Hover Pigment Readout ────────────────────────── */
+		/* ── Stick Selection & Hover Pigment Swatch ─────────────────────────── */
 		for (const btn of stickBtns) {
 			const id = btn.dataset.waxStick;
 			if (!id) continue;
@@ -1017,25 +981,25 @@ import { WAX_STICKS } from '../lib/wax-paper/engine';
 
 			btn.addEventListener('pointerenter', () => {
 				hoveredStickId = id;
-				updateLabel(id);
+				updateSwatch(id);
 			});
 
 			btn.addEventListener('pointerleave', () => {
 				if (hoveredStickId === id) {
 					hoveredStickId = null;
-					updateLabel(engine.getActiveStick()?.id ?? null);
+					updateSwatch(engine.getActiveStick()?.id ?? null);
 				}
 			});
 
 			btn.addEventListener('focus', () => {
 				hoveredStickId = id;
-				updateLabel(id);
+				updateSwatch(id);
 			});
 
 			btn.addEventListener('blur', () => {
 				if (hoveredStickId === id) {
 					hoveredStickId = null;
-					updateLabel(engine.getActiveStick()?.id ?? null);
+					updateSwatch(engine.getActiveStick()?.id ?? null);
 				}
 			});
 		}
