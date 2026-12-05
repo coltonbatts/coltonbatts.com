@@ -1,7 +1,7 @@
 import type { RopeFrame } from './rope';
 
 interface FiberSpec {
-	/** Normalized arc-length position along thread [0.025 .. 0.975] */
+	/** Normalized arc-length position along thread [0.02 .. 0.98] */
 	u: number;
 	/** Side of thread (-1 or 1) */
 	side: number;
@@ -27,6 +27,12 @@ interface SplineSample {
 	s: number;
 }
 
+export interface RedThreadRendererOptions {
+	nailSrc?: string;
+	nailHeadSrc?: string;
+	onAssetReady?: () => void;
+}
+
 function mulberry32(seed: number): () => number {
 	let a = seed >>> 0;
 	return () => {
@@ -42,12 +48,12 @@ function buildFiberTable(count: number): FiberSpec[] {
 	const fibers: FiberSpec[] = [];
 	for (let i = 0; i < count; i++) {
 		fibers.push({
-			u: 0.025 + rng() * 0.95,
+			u: 0.02 + rng() * 0.96,
 			side: rng() > 0.5 ? 1 : -1,
 			angle: (rng() - 0.5) * 0.78,
-			length: 2.1 + rng() * 3.5,
-			bend: (rng() - 0.5) * 2.3,
-			alpha: 0.22 + rng() * 0.24,
+			length: 2.1 + rng() * 3.6,
+			bend: (rng() - 0.5) * 2.4,
+			alpha: 0.21 + rng() * 0.25,
 			bright: rng() > 0.45,
 		});
 	}
@@ -56,45 +62,76 @@ function buildFiberTable(count: number): FiberSpec[] {
 
 /**
  * High-definition Retina Canvas renderer for:
- * - An old weathered gray steel wall nail (entry pinhole, protruding shank,
- *   angled wall cast shadow, and hammered flat-top steel nail head)
- * - A 3-ply twisted crimson cotton thread wrapped around the steel shank,
- *   with deterministic micro-fuzz fibers, progressive wall shadow, and a
- *   cinched bottom knot with frayed tail ends through the box eyelet.
+ * - A studio-photographed, oxidized & pitted old steel wall nail protruding at an angle
+ *   from a faint dusty plaster chip / wall pinhole with realistic wall cast shadow
+ * - A longer 3-ply twisted crimson cotton thread looped snugly behind the dirty iron nail head,
+ *   with deterministic micro-fuzz fibers, progressive wall shadow, and a cinched bottom knot
+ *   with frayed tail ends through the box eyelet.
  */
 export class RedThreadRenderer {
-	public static readonly DESKTOP_WIDTH = 600;
-	public static readonly DESKTOP_HEIGHT = 460;
-	public static readonly DESKTOP_ORIGIN_X = 300;
-	public static readonly DESKTOP_ORIGIN_Y = 56;
+	public static readonly DESKTOP_WIDTH = 660;
+	public static readonly DESKTOP_HEIGHT = 560;
+	public static readonly DESKTOP_ORIGIN_X = 330;
+	public static readonly DESKTOP_ORIGIN_Y = 64;
 
-	public static readonly MOBILE_WIDTH = 240;
-	public static readonly MOBILE_HEIGHT = 220;
-	public static readonly MOBILE_ORIGIN_X = 208;
-	public static readonly MOBILE_ORIGIN_Y = 40;
+	// Compact mobile bounds keep (WIDTH - ORIGIN_X = 32px) strictly inside right margin (0px overflow)
+	public static readonly MOBILE_WIDTH = 236;
+	public static readonly MOBILE_HEIGHT = 250;
+	public static readonly MOBILE_ORIGIN_X = 204;
+	public static readonly MOBILE_ORIGIN_Y = 44;
 
 	private readonly canvas: HTMLCanvasElement;
 	private readonly ctx: CanvasRenderingContext2D | null;
 	private readonly fibers: FiberSpec[];
+	private readonly onAssetReady?: () => void;
+
+	private nailImg: HTMLImageElement | null = null;
+	private nailHeadImg: HTMLImageElement | null = null;
+	private nailLoaded = false;
+	private nailHeadLoaded = false;
+
 	private dpr = 0;
 	private compact = false;
 	private viewWidth = RedThreadRenderer.DESKTOP_WIDTH;
 	private viewHeight = RedThreadRenderer.DESKTOP_HEIGHT;
 	private originX = RedThreadRenderer.DESKTOP_ORIGIN_X;
 	private originY = RedThreadRenderer.DESKTOP_ORIGIN_Y;
-	private thickness = 2.6;
+	private thickness = 2.65;
 
-	constructor(canvas: HTMLCanvasElement) {
+	constructor(canvas: HTMLCanvasElement, options?: RedThreadRendererOptions) {
 		this.canvas = canvas;
 		this.ctx = canvas.getContext('2d');
-		this.fibers = buildFiberTable(68);
+		this.fibers = buildFiberTable(96);
+		this.onAssetReady = options?.onAssetReady;
 		this.configureResolution();
+
+		if (options?.nailSrc) {
+			const img = new Image();
+			img.decoding = 'async';
+			img.onload = () => {
+				this.nailLoaded = true;
+				this.onAssetReady?.();
+			};
+			img.src = options.nailSrc;
+			this.nailImg = img;
+		}
+
+		if (options?.nailHeadSrc) {
+			const headImg = new Image();
+			headImg.decoding = 'async';
+			headImg.onload = () => {
+				this.nailHeadLoaded = true;
+				this.onAssetReady?.();
+			};
+			headImg.src = options.nailHeadSrc;
+			this.nailHeadImg = headImg;
+		}
 	}
 
 	public setCompact(compact: boolean): void {
 		const changed = this.compact !== compact;
 		this.compact = compact;
-		this.thickness = compact ? 2.05 : 2.6;
+		this.thickness = compact ? 2.05 : 2.65;
 		this.viewWidth = compact ? RedThreadRenderer.MOBILE_WIDTH : RedThreadRenderer.DESKTOP_WIDTH;
 		this.viewHeight = compact ? RedThreadRenderer.MOBILE_HEIGHT : RedThreadRenderer.DESKTOP_HEIGHT;
 		this.originX = compact ? RedThreadRenderer.MOBILE_ORIGIN_X : RedThreadRenderer.DESKTOP_ORIGIN_X;
@@ -133,155 +170,173 @@ export class RedThreadRenderer {
 		}
 		const totalLen = samples[samples.length - 1].s || 1;
 
-		// 1. Wall entry shadow + sharp-to-soft diagonal shadow cast by the old steel nail
-		this.drawSteelNailShadowAndShank(ctx);
+		// 1. Dusty plaster wall entry chip, rust smudge & angled wall cast shadow
+		this.drawWallPlasterAndNailShadow(ctx);
 
-		// 2. Progressive wall cast shadow of the red thread (contact at nail shank -> peels down-right)
+		// 2. Full rusted steel nail (shank entering plaster pinhole behind the red loop)
+		this.drawRustedNailBase(ctx);
+
+		// 3. Progressive wall cast shadow of the 3-ply red thread
 		this.drawProgressiveShadow(ctx, samples, totalLen, frame);
 
-		// 3. Micro stray cotton fibers along the thread edges
+		// 4. Micro stray cotton fibers along the thread edges
 		this.drawMicroFibers(ctx, samples, totalLen);
 
-		// 4. 3-ply twisted crimson cotton thread wrapped around the steel nail shank
+		// 5. 3-ply twisted crimson cotton thread hanging from the rusty shank collar
 		this.drawTwistedThread(ctx, samples);
 
-		// 5. Top shank loop wrap & bottom cinched grommet knot with loose frayed tail ends
+		// 6. Top shank wrap loop & bottom cinched grommet knot with loose frayed tail ends
 		this.drawKnotsAndTails(ctx, samples, frame);
 
-		// 6. Weathered hammered gray steel nail head sitting cleanly in front of the red loop
-		this.drawSteelNailHead(ctx);
+		// 7. Dirty hammered iron nail head sitting physically in front of the red loop
+		this.drawRustedNailHeadForeground(ctx);
 
 		ctx.restore();
 	}
 
-	private drawSteelNailShadowAndShank(ctx: CanvasRenderingContext2D): void {
+	private getNailDrawBox(): { x: number; y: number; w: number; h: number; entryX: number; entryY: number; scale: number } {
 		const s = this.compact ? 0.82 : 1.0;
+		const w = 27.5 * s;
+		const h = w * (161 / 192);
+		// Position nail so the neck collar where the thread loops sits directly at (0, 0)
+		// In studio-old-nail.webp (192x161): head center ~(0.29, 0.36), neck collar ~(0.46, 0.49), shank wall tip ~(0.88, 0.84)
+		const x = -w * 0.45;
+		const y = -h * 0.49;
+		const entryX = x + w * 0.87;
+		const entryY = y + h * 0.83;
+		return { x, y, w, h, entryX, entryY, scale: s };
+	}
 
-		// Subtle wall plaster dimple / entry pinhole where the nail pierces the alabaster wall
+	private drawWallPlasterAndNailShadow(ctx: CanvasRenderingContext2D): void {
+		const box = this.getNailDrawBox();
+		const s = box.scale;
+		const ex = box.entryX;
+		const ey = box.entryY;
+
+		// Faint dusty plaster & iron-oxide smudge halo around the wall entry point
+		const smudgeGrad = ctx.createRadialGradient(ex - 0.5 * s, ey + 0.6 * s, 0.6 * s, ex, ey + 0.8 * s, 9.5 * s);
+		smudgeGrad.addColorStop(0, 'rgba(62, 54, 46, 0.22)');
+		smudgeGrad.addColorStop(0.35, 'rgba(84, 72, 60, 0.11)');
+		smudgeGrad.addColorStop(0.7, 'rgba(110, 98, 84, 0.045)');
+		smudgeGrad.addColorStop(1, 'rgba(110, 98, 84, 0)');
 		ctx.beginPath();
-		ctx.ellipse(3.2 * s, 3.0 * s, 2.2 * s, 1.8 * s, 0.6, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(22, 21, 20, 0.34)';
+		ctx.arc(ex, ey + 0.8 * s, 9.5 * s, 0, Math.PI * 2);
+		ctx.fillStyle = smudgeGrad;
 		ctx.fill();
 
-		// Soft ambient shadow cast down-right by the protruding nail shank + flat round head
+		// Tiny chipped plaster recess & hairline stress fracture at nail puncture
 		ctx.save();
-		ctx.lineCap = 'round';
 		ctx.beginPath();
-		ctx.moveTo(3.0 * s, 3.0 * s);
-		ctx.lineTo(10.5 * s, 11.2 * s);
-		ctx.strokeStyle = 'rgba(18, 17, 16, 0.12)';
-		ctx.lineWidth = 6.2 * s;
-		ctx.stroke();
-
-		ctx.beginPath();
-		ctx.moveTo(2.8 * s, 2.8 * s);
-		ctx.lineTo(9.4 * s, 10.0 * s);
-		ctx.strokeStyle = 'rgba(18, 17, 16, 0.2)';
-		ctx.lineWidth = 3.2 * s;
-		ctx.stroke();
-
-		// Shadow of the round nail head landing on the wall down-right
-		ctx.beginPath();
-		ctx.ellipse(9.6 * s, 10.4 * s, 5.4 * s, 4.4 * s, -0.4, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(18, 17, 16, 0.14)';
+		ctx.ellipse(ex + 0.4 * s, ey + 0.3 * s, 3.2 * s, 2.5 * s, 0.45, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(222, 218, 208, 0.85)';
 		ctx.fill();
-
-		ctx.beginPath();
-		ctx.ellipse(9.2 * s, 10.0 * s, 4.1 * s, 3.3 * s, -0.4, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(18, 17, 16, 0.14)';
-		ctx.fill();
-		ctx.restore();
-
-		// Protruding weathered steel nail shank (from wall pinhole at +3,+3 forward to nail head at 0,0)
-		const shankGrad = ctx.createLinearGradient(-1.5 * s, -1.5 * s, 4.5 * s, 4.5 * s);
-		shankGrad.addColorStop(0, '#7E8287');
-		shankGrad.addColorStop(0.55, '#55585D');
-		shankGrad.addColorStop(1, '#313337');
-
-		ctx.beginPath();
-		ctx.moveTo(3.1 * s, 2.9 * s);
-		ctx.lineTo(0.2 * s, 0.2 * s);
-		ctx.strokeStyle = shankGrad;
-		ctx.lineWidth = 3.1 * s;
-		ctx.lineCap = 'round';
-		ctx.stroke();
-
-		// Thin cool-gray specular highlight along top edge of shank
-		ctx.beginPath();
-		ctx.moveTo(2.6 * s, 2.0 * s);
-		ctx.lineTo(0.1 * s, -0.3 * s);
-		ctx.strokeStyle = 'rgba(196, 200, 206, 0.48)';
-		ctx.lineWidth = 0.8 * s;
-		ctx.stroke();
-	}
-
-	private drawSteelNailHead(ctx: CanvasRenderingContext2D): void {
-		const s = this.compact ? 0.82 : 1.0;
-		const r = 5.4 * s;
-		// Slight offset forward-up-left from wall entry point (feels genuinely 3D)
-		const hx = -0.6 * s;
-		const hy = -0.6 * s;
-
-		// Soft occlusion drop shadow directly behind the nail head onto the red thread loop
-		ctx.beginPath();
-		ctx.arc(hx + 1.1 * s, hy + 1.4 * s, r * 1.04, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(18, 15, 14, 0.32)';
-		ctx.fill();
-
-		// Slightly imperfect hammered round steel head silhouette
-		ctx.beginPath();
-		ctx.ellipse(hx, hy, r, r * 0.94, -0.22, 0, Math.PI * 2);
-		const rimGrad = ctx.createLinearGradient(hx - r, hy - r, hx + r, hy + r);
-		rimGrad.addColorStop(0, '#9DA1A7');
-		rimGrad.addColorStop(0.42, '#6A6E74');
-		rimGrad.addColorStop(0.82, '#414449');
-		rimGrad.addColorStop(1, '#2D2F33');
-		ctx.fillStyle = rimGrad;
-		ctx.fill();
-
-		// Subtle forged bevel edge
-		ctx.lineWidth = 0.75 * s;
-		ctx.strokeStyle = 'rgba(32, 34, 38, 0.65)';
-		ctx.stroke();
-
-		// Matte hammered flat face on top of the nail head
-		ctx.beginPath();
-		ctx.ellipse(hx - 0.35 * s, hy - 0.35 * s, r * 0.74, r * 0.69, -0.22, 0, Math.PI * 2);
-		const faceGrad = ctx.createRadialGradient(
-			hx - r * 0.35,
-			hy - r * 0.35,
-			r * 0.08,
-			hx,
-			hy,
-			r * 0.82
-		);
-		faceGrad.addColorStop(0, '#B5B9BF');
-		faceGrad.addColorStop(0.45, '#7F8389');
-		faceGrad.addColorStop(0.85, '#595D62');
-		faceGrad.addColorStop(1, '#45484D');
-		ctx.fillStyle = faceGrad;
-		ctx.fill();
-
-		// Subtle aged hammer scuff / crossed-iron texture mark on the old steel head
-		ctx.beginPath();
-		ctx.moveTo(hx - 2.2 * s, hy - 0.5 * s);
-		ctx.lineTo(hx + 1.7 * s, hy + 0.9 * s);
-		ctx.strokeStyle = 'rgba(34, 36, 40, 0.36)';
+		ctx.strokeStyle = 'rgba(72, 65, 56, 0.28)';
 		ctx.lineWidth = 0.65 * s;
 		ctx.stroke();
 
+		// Tiny dark nail entry hole
 		ctx.beginPath();
-		ctx.moveTo(hx - 1.4 * s, hy + 1.3 * s);
-		ctx.lineTo(hx + 1.2 * s, hy - 1.5 * s);
-		ctx.strokeStyle = 'rgba(218, 222, 228, 0.28)';
+		ctx.ellipse(ex, ey, 2.1 * s, 1.7 * s, 0.5, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(20, 18, 16, 0.56)';
+		ctx.fill();
+
+		// Faint micro-hairline plaster crack angling down-left from the hammered entry
+		ctx.beginPath();
+		ctx.moveTo(ex - 1.2 * s, ey + 1.0 * s);
+		ctx.lineTo(ex - 3.8 * s, ey + 3.6 * s);
+		ctx.lineTo(ex - 5.1 * s, ey + 4.3 * s);
+		ctx.strokeStyle = 'rgba(54, 48, 42, 0.16)';
 		ctx.lineWidth = 0.55 * s;
 		ctx.stroke();
 
-		// Tiny crisp upper-left metallic catchlight
+		// Tiny speck of knocked-loose plaster dust directly below the hole
+		ctx.fillStyle = 'rgba(78, 70, 62, 0.22)';
+		ctx.fillRect(ex - 0.8 * s, ey + 4.2 * s, 1.1 * s, 0.9 * s);
+		ctx.fillRect(ex + 1.6 * s, ey + 5.1 * s, 0.8 * s, 0.8 * s);
+
+		// Realistic angled wall cast shadow from protruding shank + dirty round head
+		ctx.lineCap = 'round';
 		ctx.beginPath();
-		ctx.arc(hx - 1.8 * s, hy - 1.8 * s, 1.05 * s, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(235, 238, 242, 0.55)';
+		ctx.moveTo(ex, ey);
+		ctx.lineTo(ex + 5.6 * s, ey + 7.2 * s);
+		ctx.strokeStyle = 'rgba(18, 16, 14, 0.12)';
+		ctx.lineWidth = 5.6 * s;
+		ctx.stroke();
+
+		ctx.beginPath();
+		ctx.moveTo(ex - 0.4 * s, ey);
+		ctx.lineTo(ex + 4.6 * s, ey + 6.4 * s);
+		ctx.strokeStyle = 'rgba(18, 16, 14, 0.20)';
+		ctx.lineWidth = 2.8 * s;
+		ctx.stroke();
+
+		// Soft cast shadow of the hammered flat head on the alabaster wall
+		ctx.beginPath();
+		ctx.ellipse(ex + 3.2 * s, ey + 5.6 * s, 6.2 * s, 5.1 * s, -0.45, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(18, 16, 14, 0.13)';
 		ctx.fill();
+
+		ctx.beginPath();
+		ctx.ellipse(ex + 2.6 * s, ey + 4.9 * s, 4.4 * s, 3.6 * s, -0.45, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(18, 16, 14, 0.15)';
+		ctx.fill();
+		ctx.restore();
+	}
+
+	private drawRustedNailBase(ctx: CanvasRenderingContext2D): void {
+		const box = this.getNailDrawBox();
+		if (this.nailImg && this.nailLoaded) {
+			ctx.save();
+			ctx.drawImage(this.nailImg, box.x, box.y, box.w, box.h);
+			ctx.restore();
+			return;
+		}
+
+		// Gritty oxidized-iron procedural fallback before WebP completes decode
+		const s = box.scale;
+		const shankGrad = ctx.createLinearGradient(-2 * s, -2 * s, box.entryX, box.entryY);
+		shankGrad.addColorStop(0, '#5A5550');
+		shankGrad.addColorStop(0.5, '#3A3632');
+		shankGrad.addColorStop(1, '#262320');
+
+		ctx.beginPath();
+		ctx.moveTo(box.entryX, box.entryY);
+		ctx.lineTo(-2.5 * s, -2.5 * s);
+		ctx.strokeStyle = shankGrad;
+		ctx.lineWidth = 3.4 * s;
+		ctx.lineCap = 'round';
+		ctx.stroke();
+	}
+
+	private drawRustedNailHeadForeground(ctx: CanvasRenderingContext2D): void {
+		const box = this.getNailDrawBox();
+		const s = box.scale;
+
+		// Subtle occlusion shadow directly behind the dirty nail head onto the wrapped red cotton loop
+		ctx.save();
+		ctx.beginPath();
+		ctx.ellipse(-2.1 * s, -1.6 * s, 6.0 * s, 5.4 * s, -0.35, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(16, 12, 10, 0.28)';
+		ctx.fill();
+
+		if (this.nailHeadImg && this.nailHeadLoaded) {
+			ctx.drawImage(this.nailHeadImg, box.x, box.y, box.w, box.h);
+		} else {
+			// Oxidized fallback nail head with subtle rust tint
+			const hx = -3.8 * s;
+			const hy = -3.0 * s;
+			const r = 5.6 * s;
+			ctx.beginPath();
+			ctx.ellipse(hx, hy, r, r * 0.92, -0.3, 0, Math.PI * 2);
+			const grad = ctx.createRadialGradient(hx - r * 0.3, hy - r * 0.3, r * 0.1, hx, hy, r);
+			grad.addColorStop(0, '#726C65');
+			grad.addColorStop(0.55, '#4A4540');
+			grad.addColorStop(0.85, '#392F28');
+			grad.addColorStop(1, '#262321');
+			ctx.fillStyle = grad;
+			ctx.fill();
+		}
+		ctx.restore();
 	}
 
 	private sampleSpline(points: ReadonlyArray<{ x: number; y: number }>, stepPx: number): SplineSample[] {
@@ -374,10 +429,9 @@ export class RedThreadRenderer {
 			for (let i = 0; i < samples.length; i++) {
 				const pt = samples[i];
 				const u = pt.s / totalLen;
-				// Starts near the steel shank shadow (3,3) and peels cleanly outward down toward the box
 				const lift = Math.pow(u, 0.8);
-				const sx = pt.x + (2.6 + maxOffX * lift) * layer.scale;
-				const sy = pt.y + (2.8 + maxOffY * lift) * layer.scale;
+				const sx = pt.x + (3.2 + maxOffX * lift) * layer.scale;
+				const sy = pt.y + (3.4 + maxOffY * lift) * layer.scale;
 				if (i === 0) ctx.moveTo(sx, sy);
 				else ctx.lineTo(sx, sy);
 			}
@@ -499,14 +553,18 @@ export class RedThreadRenderer {
 		const cosR = Math.cos(rad);
 		const sinR = Math.sin(rad);
 
-		// Red thread loop wrapped tightly around the steel nail shank behind the nail head
+		// Red thread collar wrap hugging snugly around the rusted steel shank directly behind the nail head
 		ctx.beginPath();
-		ctx.ellipse(first.x + 1.2, first.y + 2.4, this.thickness * 1.15, this.thickness * 0.95, 0.35, 0, Math.PI * 2);
-		ctx.fillStyle = '#8A1712';
+		ctx.ellipse(first.x + 1.0, first.y + 0.8, this.thickness * 1.15, this.thickness * 0.9, 0.55, 0, Math.PI * 2);
+		ctx.fillStyle = '#7E1410';
 		ctx.fill();
 		ctx.beginPath();
-		ctx.arc(first.x + 0.6, first.y + 2.1, this.thickness * 0.45, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(232, 86, 74, 0.58)';
+		ctx.ellipse(first.x + 1.4, first.y + 1.3, this.thickness * 0.9, this.thickness * 0.6, 0.55, 0, Math.PI * 2);
+		ctx.fillStyle = '#B8231B';
+		ctx.fill();
+		ctx.beginPath();
+		ctx.arc(first.x + 1.1, first.y + 1.0, this.thickness * 0.38, 0, Math.PI * 2);
+		ctx.fillStyle = 'rgba(232, 86, 74, 0.52)';
 		ctx.fill();
 
 		// Bottom cinched hitch knot at the box brass grommet + 2 short organic loose ends

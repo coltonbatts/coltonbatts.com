@@ -19,6 +19,17 @@ export interface RopeFrame {
 	shadowBlur: number;
 }
 
+export interface RopeShakeEvent {
+	/** Normalized shake intensity [0..1+] */
+	intensity: number;
+	/** Box grommet position relative to pin */
+	endX: number;
+	endY: number;
+	/** Approximate box velocity (px/frame) */
+	vx: number;
+	vy: number;
+}
+
 export interface RopeOptions {
 	segments: number;
 	length: number;
@@ -26,21 +37,25 @@ export interface RopeOptions {
 	damping?: number;
 	reducedMotion?: boolean;
 	onFrame: (frame: RopeFrame) => void;
+	onShake?: (event: RopeShakeEvent) => void;
 }
 
 /**
  * Lightweight Verlet rope + weighted hanging box pendulum solver.
  * Sleeps automatically once kinetic energy drops below threshold (0% idle CPU),
  * and wakes cleanly on scroll inertia, pointer brush, or user drag-and-swing.
+ * Also detects vigorous user yanks/shakes to spill loose crayons playfully.
  */
 export class HangingStringPhysics {
 	private readonly segments: number;
 	private length: number;
+	private targetLength: number;
 	private segLen: number;
 	private readonly gravity: number;
 	private readonly damping: number;
 	private readonly reducedMotion: boolean;
 	private readonly onFrame: (frame: RopeFrame) => void;
+	private readonly onShake?: (event: RopeShakeEvent) => void;
 
 	private nodes: RopeNode[] = [];
 	private boxAngle = 0; // radians
@@ -50,17 +65,23 @@ export class HangingStringPhysics {
 	private lastTs = 0;
 	private idleFrames = 0;
 	private isHeavyDamping = false;
+	private userInteractUntil = 0;
+	private lastDragVx = 0;
+	private shakeCooldownUntil = 0;
+	private shakeAccum = 0;
 
 	constructor(options: RopeOptions) {
 		this.segments = Math.max(4, options.segments);
 		this.length = options.length;
+		this.targetLength = options.length;
 		this.segLen = this.length / this.segments;
-		this.gravity = options.gravity ?? 1550;
-		this.damping = options.damping ?? 0.985;
+		this.gravity = options.gravity ?? 1380;
+		this.damping = options.damping ?? 0.989;
 		this.reducedMotion = Boolean(options.reducedMotion);
 		this.onFrame = options.onFrame;
+		this.onShake = options.onShake;
 
-		this.reset(this.reducedMotion ? 0 : 7);
+		this.reset(this.reducedMotion ? 0 : 8);
 		this.emitFrame();
 		if (!this.reducedMotion) {
 			this.wake();
@@ -68,15 +89,26 @@ export class HangingStringPhysics {
 	}
 
 	public setLength(newLength: number): void {
-		if (Math.abs(newLength - this.length) < 0.5) return;
-		this.length = Math.max(16, newLength);
-		this.segLen = this.length / this.segments;
+		const clamped = Math.max(16, newLength);
+		if (Math.abs(clamped - this.targetLength) < 0.5) return;
+		this.targetLength = clamped;
 		if (this.reducedMotion) {
+			this.length = clamped;
+			this.segLen = this.length / this.segments;
 			this.reset(0);
 			this.emitFrame();
 		} else {
 			this.wake();
 		}
+	}
+
+	public getEndState(): { endX: number; endY: number; angleDeg: number } {
+		const end = this.nodes[this.nodes.length - 1];
+		return {
+			endX: end ? end.x : 0,
+			endY: end ? end.y : this.length,
+			angleDeg: (this.boxAngle * 180) / Math.PI,
+		};
 	}
 
 	public setHeavyDamping(heavy: boolean): void {
@@ -86,12 +118,12 @@ export class HangingStringPhysics {
 		}
 	}
 
-	/** Apply a gentle impulse to the hanging box (scroll inertia or cursor brush) */
+	/** Apply a gentle impulse to the hanging box (scroll inertia, cursor brush, or recoil) */
 	public impulse(vx: number, vy: number, angularKick = 0): void {
 		if (this.reducedMotion || this.pinnedDrag) return;
 		const end = this.nodes[this.nodes.length - 1];
-		const clampedX = Math.max(-22, Math.min(22, vx));
-		const clampedY = Math.max(-14, Math.min(14, vy));
+		const clampedX = Math.max(-24, Math.min(24, vx));
+		const clampedY = Math.max(-16, Math.min(16, vy));
 		end.ox -= clampedX;
 		end.oy -= clampedY;
 
@@ -100,7 +132,7 @@ export class HangingStringPhysics {
 		mid.ox -= clampedX * 0.35;
 		mid.oy -= clampedY * 0.25;
 
-		this.boxAngVel += Math.max(-2.5, Math.min(2.5, angularKick));
+		this.boxAngVel += Math.max(-2.8, Math.min(2.8, angularKick));
 		this.wake();
 	}
 
@@ -108,27 +140,77 @@ export class HangingStringPhysics {
 	public startDrag(localX: number, localY: number): void {
 		if (this.reducedMotion) return;
 		this.pinnedDrag = this.clampToReach(localX, localY);
+		this.userInteractUntil = performance.now() + 2000;
+		this.lastDragVx = 0;
+		this.shakeAccum = 0;
 		this.wake();
 	}
 
 	public moveDrag(localX: number, localY: number): void {
 		if (!this.pinnedDrag || this.reducedMotion) return;
+		const now = performance.now();
+		this.userInteractUntil = now + 1200;
+
 		const next = this.clampToReach(localX, localY);
 		const end = this.nodes[this.nodes.length - 1];
 		const dx = next.x - this.pinnedDrag.x;
-		this.boxAngVel += dx * 0.012;
-		end.ox = end.x - dx * 0.65;
-		end.oy = end.y - (next.y - this.pinnedDrag.y) * 0.65;
+		const dy = next.y - this.pinnedDrag.y;
+		this.boxAngVel += dx * 0.014;
+		end.ox = end.x - dx * 0.68;
+		end.oy = end.y - dy * 0.68;
+
+		// Detect rapid back-and-forth shaking or sharp yank while dragging
+		const speed = Math.hypot(dx, dy);
+		const reversed = this.lastDragVx !== 0 && Math.sign(dx) !== Math.sign(this.lastDragVx) && Math.abs(dx) > 7;
+		if (reversed) {
+			this.shakeAccum += Math.min(28, Math.abs(dx - this.lastDragVx) * 0.85);
+		} else if (speed > 22) {
+			this.shakeAccum += (speed - 18) * 0.45;
+		} else {
+			this.shakeAccum *= 0.88;
+		}
+		if (Math.abs(dx) > 1.5) this.lastDragVx = dx;
+
+		if (this.onShake && this.shakeAccum > 26 && now > this.shakeCooldownUntil) {
+			const intensity = Math.min(1.5, this.shakeAccum / 34);
+			this.shakeAccum = 0;
+			this.shakeCooldownUntil = now + 260;
+			this.onShake({
+				intensity,
+				endX: next.x,
+				endY: next.y,
+				vx: dx * 1.15,
+				vy: dy * 0.85,
+			});
+		}
+
 		this.pinnedDrag = next;
 		this.wake();
 	}
 
 	public endDrag(releaseVx = 0, releaseVy = 0): void {
 		if (!this.pinnedDrag) return;
+		const now = performance.now();
+		this.userInteractUntil = now + 1100;
 		const end = this.nodes[this.nodes.length - 1];
 		this.pinnedDrag = null;
-		end.ox = end.x - Math.max(-28, Math.min(28, releaseVx));
-		end.oy = end.y - Math.max(-20, Math.min(20, releaseVy));
+		const clampedVx = Math.max(-34, Math.min(34, releaseVx));
+		const clampedVy = Math.max(-24, Math.min(24, releaseVy));
+		end.ox = end.x - clampedVx;
+		end.oy = end.y - clampedVy;
+
+		// Hard whip/flick release spills crayons joyfully
+		const releaseSpeed = Math.hypot(clampedVx, clampedVy);
+		if (this.onShake && releaseSpeed > 15 && now > this.shakeCooldownUntil) {
+			this.shakeCooldownUntil = now + 320;
+			this.onShake({
+				intensity: Math.min(1.6, releaseSpeed / 18),
+				endX: end.x,
+				endY: end.y,
+				vx: clampedVx,
+				vy: clampedVy,
+			});
+		}
 		this.wake();
 	}
 
@@ -187,6 +269,16 @@ export class HangingStringPhysics {
 	};
 
 	private step(dt: number): void {
+		// Smoothly ease cord length when hoisting open / releasing closed
+		if (Math.abs(this.targetLength - this.length) > 0.25) {
+			const ease = Math.min(1, dt * 13);
+			this.length += (this.targetLength - this.length) * ease;
+			if (Math.abs(this.targetLength - this.length) <= 0.25) {
+				this.length = this.targetLength;
+			}
+			this.segLen = this.length / this.segments;
+		}
+
 		const damp = this.isHeavyDamping ? 0.91 : this.damping;
 		const dt2 = dt * dt;
 		const count = this.nodes.length;
@@ -198,16 +290,16 @@ export class HangingStringPhysics {
 			const vy = (n.y - n.oy) * damp;
 			n.ox = n.x;
 			n.oy = n.y;
-			// Box weight at final node pulls slightly firmer
-			const gravScale = i === count - 1 ? 1.35 : 0.85;
+			// Box weight at final node pulls firmer for weightier long-cord pendulum feel
+			const gravScale = i === count - 1 ? 1.48 : 0.82;
 			n.x += vx;
 			n.y += vy + this.gravity * gravScale * dt2;
 		}
 
-		// Constraint relaxation
-		const iterations = 10;
+		// Constraint relaxation (14 iterations for longer 22-segment cord crispness)
+		const iterations = 14;
 		for (let iter = 0; iter < iterations; iter++) {
-			// Pin node 0 at brass wall tack (0, 0)
+			// Pin node 0 at rusted steel nail shank (0, 0)
 			this.nodes[0].x = 0;
 			this.nodes[0].y = 0;
 
@@ -236,7 +328,7 @@ export class HangingStringPhysics {
 					a.y += dy * diff;
 				} else if (!aPinned && !bPinned) {
 					// End node (weighted crayon box) resists displacement more than string beads
-					const wA = i === count - 2 ? 0.72 : 0.5;
+					const wA = i === count - 2 ? 0.76 : 0.5;
 					const wB = 1 - wA;
 					a.x += dx * diff * wA;
 					a.y += dy * diff * wA;
@@ -252,18 +344,19 @@ export class HangingStringPhysics {
 		const cordAngle = Math.atan2(end.x - prev.x, Math.max(4, end.y - prev.y));
 		const endVx = end.x - end.ox;
 		const targetAngle = this.isHeavyDamping
-			? -cordAngle * 0.25
-			: -cordAngle * 0.78 - Math.max(-0.35, Math.min(0.35, endVx * 0.015));
+			? -cordAngle * 0.22
+			: -cordAngle * 0.82 - Math.max(-0.38, Math.min(0.38, endVx * 0.014));
 
-		const stiffness = this.isHeavyDamping ? 28 : 22;
-		const angDamp = this.isHeavyDamping ? 0.78 : 0.89;
+		const stiffness = this.isHeavyDamping ? 26 : 19;
+		const angDamp = this.isHeavyDamping ? 0.78 : 0.905;
 		this.boxAngVel += (targetAngle - this.boxAngle) * stiffness * dt;
 		this.boxAngVel *= angDamp;
 		this.boxAngle += this.boxAngVel * dt;
-		this.boxAngle = Math.max(-0.52, Math.min(0.52, this.boxAngle));
+		this.boxAngle = Math.max(-0.56, Math.min(0.56, this.boxAngle));
 	}
 
 	private isSettled(): boolean {
+		if (Math.abs(this.targetLength - this.length) > 0.3) return false;
 		let maxMotion = Math.abs(this.boxAngVel) * 4 + Math.abs(this.boxAngle) * 2;
 		for (let i = 1; i < this.nodes.length; i++) {
 			const n = this.nodes[i];

@@ -1,6 +1,8 @@
 ---
 import studioWaxBox from '../assets/wax/studio-wax-box.webp';
 import studioWaxSleeve from '../assets/wax/studio-wax-sleeve.webp';
+import studioOldNail from '../assets/wax/studio-old-nail.webp';
+import studioOldNailHead from '../assets/wax/studio-old-nail-head.webp';
 import stickSafelightRed from '../assets/wax/stick-safelight-red.webp';
 import stickYellowOchre from '../assets/wax/stick-yellow-ochre.webp';
 import stickVerdigris from '../assets/wax/stick-verdigris.webp';
@@ -23,29 +25,67 @@ const stickPhotos: Record<string, ImageMetadata> = {
 	'chalk-white': stickChalkWhite,
 	'gum-eraser': stickGumEraser,
 };
+
+// Subtle organic angle & seat-depth variation so crayons sit loosely like real sticks in a pocket
+const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
+	{ rot: -2.3, dy: 1 },
+	{ rot: 1.6, dy: 4 },
+	{ rot: -1.1, dy: 0 },
+	{ rot: 2.1, dy: 3 },
+	{ rot: -1.8, dy: 2 },
+	{ rot: 1.0, dy: 5 },
+	{ rot: -2.4, dy: 1 },
+	{ rot: 1.7, dy: 3 },
+	{ rot: -0.9, dy: 2 },
+];
 ---
 
 <!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
 <div class="wax-stage" data-wax-stage aria-hidden="true"></div>
 
-<!-- Gallery Wall Hanging Crayon Rig (old gray steel nail + 3-ply red thread) -->
+<!-- Dropped Crayon Floor Physics Layer (pointer-events: none except on individual floor crayons) -->
+<div class="wax-floor" data-wax-floor></div>
+
+<!-- Mobile Scroll-Persistent Mini Box Re-Entry (appears unobtrusively once scrolled past hero; zero text) -->
+<button
+	type="button"
+	class="wax-mobile-dock"
+	data-wax-mobile-dock
+	aria-expanded="false"
+	aria-controls="wax-tray"
+	aria-label="Open vintage DRAW crayon box"
+>
+	<img
+		src={studioWaxBox.src}
+		width={studioWaxBox.width}
+		height={studioWaxBox.height}
+		alt=""
+		class="wax-mobile-dock__img"
+		draggable="false"
+		decoding="async"
+	/>
+</button>
+
+<!-- Gallery Wall Hanging Crayon Rig (weathered old steel nail + long 3-ply red thread) -->
 <aside
 	class="wax-rig"
 	data-wax-rig
 	data-open="false"
 	aria-label="Wax crayons — Draw"
 >
-	<!-- High-Def Retina Old Gray Steel Nail + 3-Ply Twisted Red Thread + Wall Shadows -->
+	<!-- High-Def Retina Old Rusted Steel Nail + 3-Ply Twisted Red Thread + Wall Shadows -->
 	<canvas
 		class="wax-thread-canvas"
 		data-wax-thread
-		width="600"
-		height="460"
+		data-nail-src={studioOldNail.src}
+		data-nail-head-src={studioOldNailHead.src}
+		width="660"
+		height="560"
 		aria-hidden="true"
 	></canvas>
 
 	<!-- Physics-driven Hanging Anchor (pivots around exact brass eyelet center at 0, 0) -->
-	<div class="wax-hanger" data-wax-hanger style="transform: translate3d(0px, 164px, 0px) rotate(0deg);">
+	<div class="wax-hanger" data-wax-hanger style="transform: translate3d(0px, 234px, 0px) rotate(0deg);">
 		<!-- Closed Real Studio-Photographed Beat-Up Vintage "DRAW" Crayon Box -->
 		<button
 			type="button"
@@ -69,7 +109,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 		<!-- Open Weathered Cardboard Tray (tethered on desktop; clean bottom dock on mobile; zero text) -->
 		<div id="wax-tray" class="wax-tray" data-wax-tray hidden>
-			<div class="wax-tray__tab" aria-hidden="true">
+			<div class="wax-tray__tab" data-wax-tray-drag aria-hidden="true">
 				<span class="wax-tray__grommet"></span>
 			</div>
 
@@ -78,6 +118,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			<div class="wax-tray__sticks" role="group" aria-label="Choose a wax crayon or eraser">
 				{WAX_STICKS.map((stick, index) => {
 					const photo = stickPhotos[stick.id];
+					const pose = stickOrganicPose[index] ?? { rot: 0, dy: 0 };
 					return (
 						<button
 							type="button"
@@ -92,7 +133,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 							aria-pressed="false"
 							aria-label={stick.isEraser ? 'Gum Eraser' : `${stick.name} crayon`}
 							title={stick.name}
-							style={`--stick-i: ${index};`}
+							style={`--stick-i: ${index}; --stick-rot: ${pose.rot}deg; --stick-dy: ${pose.dy}px;`}
 						>
 							<span class="wax-stick__body" aria-hidden="true">
 								<img
@@ -110,8 +151,8 @@ const stickPhotos: Record<string, ImageMetadata> = {
 				})}
 			</div>
 
-			<!-- Real Studio-Photographed Weathered Cardboard Front Sleeve (icons only, no words) -->
-			<div class="wax-tray__sleeve">
+			<!-- Real Studio-Photographed Weathered Cardboard Front Sleeve (icons only, zero visible words) -->
+			<div class="wax-tray__sleeve" data-wax-sleeve>
 				<img
 					src={studioWaxSleeve.src}
 					width={studioWaxSleeve.width}
@@ -137,6 +178,34 @@ const stickPhotos: Record<string, ImageMetadata> = {
 					>
 						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 							<path d="M8 2.5V13.5M8 2.5L5.2 5.3M8 2.5L10.8 5.3M8 13.5L5.2 10.7M8 13.5L10.8 10.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+						</svg>
+					</button>
+
+					<button
+						type="button"
+						class="wax-tray__action"
+						data-wax-spill
+						aria-label="Spill crayons from box"
+						title="Tip crayons out"
+					>
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M4.2 3.2L10.4 7.4L9.0 9.5L2.8 5.3L4.2 3.2Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+							<path d="M10.4 7.4L12.1 9.6L9.0 9.5" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" />
+							<path d="M12.2 12.6H4.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-dasharray="1.8 2.4" />
+						</svg>
+					</button>
+
+					<button
+						type="button"
+						class="wax-tray__action wax-tray__action--gather"
+						data-wax-gather
+						hidden
+						aria-label="Gather dropped crayons back into box"
+						title="Put dropped crayons back"
+					>
+						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+							<path d="M8 12.8V4.2M8 4.2L5.1 7.1M8 4.2L10.9 7.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+							<path d="M3.2 11.2V12.8C3.2 13.24 3.56 13.6 4 13.6H12C12.44 13.6 12.8 13.24 12.8 12.8V11.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
 						</svg>
 					</button>
 
@@ -218,27 +287,105 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		-webkit-user-select: none;
 	}
 
-	/* ── Desktop Wall-Nail Rig (origin 0,0 = old gray steel nail) ────────── */
+	:global(body.is-holding-crayon) {
+		cursor: none !important;
+		user-select: none;
+		-webkit-user-select: none;
+	}
+
+	:global(body.is-holding-crayon main),
+	:global(body.is-holding-crayon footer),
+	:global(body.is-holding-crayon header) {
+		pointer-events: none;
+	}
+
+	/* ── Dropped Crayon Viewport Floor Physics Layer ──────────────────────── */
+	.wax-floor {
+		position: fixed;
+		inset: 0;
+		z-index: 56;
+		pointer-events: none;
+		overflow: hidden;
+	}
+
+	:global(.wax-floor-shadow) {
+		position: absolute;
+		top: 0;
+		left: 0;
+		border-radius: 999px;
+		background: radial-gradient(ellipse at center, rgba(17, 14, 11, 0.56) 0%, rgba(17, 14, 11, 0.22) 52%, rgba(17, 14, 11, 0) 78%);
+		filter: blur(2.5px);
+		pointer-events: none;
+		will-change: transform, opacity;
+	}
+
+	:global(.wax-floor-stick) {
+		position: absolute;
+		top: 0;
+		left: 0;
+		padding: 0;
+		display: block;
+		pointer-events: auto;
+		touch-action: none;
+		cursor: grab;
+		transform-origin: center center;
+		will-change: transform;
+		filter: drop-shadow(0 2px 4px rgba(17, 14, 11, 0.22));
+		transition: filter 0.16s ease;
+	}
+
+	:global(.wax-floor-stick:hover) {
+		filter: drop-shadow(0 4px 8px rgba(17, 14, 11, 0.28));
+	}
+
+	:global(.wax-floor-stick.is-grabbed) {
+		cursor: grabbing;
+		z-index: 5;
+		filter: drop-shadow(4px 12px 16px rgba(17, 14, 11, 0.26));
+	}
+
+	:global(.wax-floor-stick.is-drawing-hand) {
+		cursor: none;
+		z-index: 8;
+		filter: drop-shadow(3px 6px 8px rgba(17, 14, 11, 0.3));
+	}
+
+	:global(.wax-floor-stick__img) {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		user-select: none;
+		-webkit-user-drag: none;
+		pointer-events: none;
+	}
+
+	/* ── Mobile Scroll-Persistent Mini Box Re-Entry (desktop hidden) ──────── */
+	.wax-mobile-dock {
+		display: none;
+	}
+
+	/* ── Desktop Wall-Nail Rig (origin 0,0 = old rusted steel nail collar) ── */
 	.wax-rig {
 		--sh-x: 4px;
 		--sh-y: 9px;
 		--sh-blur: 14px;
 		position: fixed;
 		top: 84px;
-		right: clamp(3.25rem, 5.4vw, 5.5rem);
+		right: clamp(3.3rem, 3.85vw, 4.2rem);
 		width: 0;
 		height: 0;
 		z-index: 60;
 		pointer-events: none;
 	}
 
-	/* High-Def Retina Old Steel Nail + Red Thread Canvas (z: 4 so knot ties over eyelet) */
+	/* High-Def Retina Old Steel Nail + Long Red Thread Canvas (z: 4 so knot ties over eyelet) */
 	.wax-thread-canvas {
 		position: absolute;
-		left: -300px;
-		top: -56px;
-		width: 600px;
-		height: 460px;
+		left: -330px;
+		top: -64px;
+		width: 660px;
+		height: 560px;
 		z-index: 4;
 		pointer-events: none;
 	}
@@ -266,6 +413,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		padding: 0;
 		pointer-events: auto;
 		cursor: grab;
+		touch-action: none;
 		transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
@@ -292,17 +440,17 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 	.wax-pack-btn:hover .wax-box-photo,
 	.wax-pack-btn:focus-visible .wax-box-photo {
-		transform: scale(1.022);
+		transform: scale(1.024);
 	}
 
-	/* ── Opened Weathered Tray (tethered to red thread on desktop) ────────── */
+	/* ── Opened Weathered Tray (tethered to long red thread on desktop) ──── */
 	.wax-tray {
 		position: absolute;
 		top: -7px;
-		left: -304px;
+		left: -314px;
 		width: 356px;
 		pointer-events: auto;
-		transform-origin: 304px 7px;
+		transform-origin: 314px 7px;
 		opacity: 0;
 		transform: translateY(-6px) scale(0.92);
 		transition:
@@ -319,14 +467,15 @@ const stickPhotos: Record<string, ImageMetadata> = {
 	.wax-tray__tab {
 		position: absolute;
 		top: 0;
-		left: 291px;
+		left: 301px;
 		width: 26px;
 		height: 17px;
-		background: linear-gradient(180deg, #E8DCC4 0%, #D9CAAF 100%);
-		border: 1px solid rgba(58, 45, 28, 0.24);
+		background: linear-gradient(180deg, #E8DCC4 0%, #D6C5A7 100%);
+		border: 1px solid rgba(58, 45, 28, 0.26);
 		border-bottom: 0;
 		border-radius: 9px 9px 0 0;
 		box-shadow: inset 0 1px 0 rgba(255, 250, 238, 0.55);
+		cursor: grab;
 		z-index: 1;
 	}
 
@@ -341,28 +490,31 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		background: transparent;
 		border: 2px solid #967B48;
 		box-shadow:
-			0 0 0 0.75px rgba(48, 36, 18, 0.35),
-			inset 0 1px 1.5px rgba(28, 20, 10, 0.45);
+			0 0 0 0.75px rgba(48, 36, 18, 0.38),
+			inset 0 1px 1.5px rgba(28, 20, 10, 0.5);
 	}
 
-	/* Recessed weathered box interior backplate */
+	/* Deeper recessed weathered cardboard interior pocket */
 	.wax-tray__lid-back {
 		position: absolute;
 		left: 7px;
 		right: 7px;
 		top: 15px;
-		height: 86px;
-		background: linear-gradient(180deg, #D5C8AF 0%, #C6B69A 100%);
-		border: 1px solid rgba(58, 45, 28, 0.24);
+		height: 88px;
+		background:
+			linear-gradient(180deg, #CBBCA0 0%, #B4A283 42%, #8F7C5E 100%);
+		border: 1px solid rgba(52, 39, 22, 0.32);
 		border-bottom: 0;
 		border-radius: 3px 3px 0 0;
 		box-shadow:
-			inset 0 10px 22px rgba(32, 24, 14, 0.2),
+			inset 0 16px 26px rgba(28, 20, 11, 0.36),
+			inset 10px 0 14px -8px rgba(28, 20, 11, 0.26),
+			inset -10px 0 14px -8px rgba(28, 20, 11, 0.26),
 			0 4px 12px rgba(17, 15, 13, 0.08);
 		z-index: 1;
 	}
 
-	/* Clipped crayon slot bay so real tall crayons emerge physically from inside the box */
+	/* Clipped crayon slot bay so real tall crayons emerge physically from inside the pocket */
 	.wax-tray__sticks {
 		position: relative;
 		z-index: 2;
@@ -386,15 +538,29 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		padding: 0;
 		border-radius: 3px;
 		outline-offset: 2px;
+		touch-action: none;
+		cursor: grab;
+	}
+
+	.wax-stick:active {
+		cursor: grabbing;
+	}
+
+	.wax-stick.is-dropped {
+		pointer-events: none;
 	}
 
 	.wax-stick__body {
 		display: block;
 		width: 100%;
 		max-width: 27px;
-		transform: translateY(34px);
+		transform-origin: 50% 78%;
+		transform: translateY(calc(34px + var(--stick-dy, 0px))) rotate(var(--stick-rot, 0deg));
 		opacity: 0;
-		filter: drop-shadow(1px 3px 4px rgba(24, 18, 12, 0.24));
+		/* Neighbor-to-neighbor directional drop shadow + recessed depth */
+		filter:
+			drop-shadow(2px 4px 4px rgba(22, 16, 10, 0.34))
+			drop-shadow(-1px 1px 2px rgba(22, 16, 10, 0.16));
 		transition:
 			transform 0.34s cubic-bezier(0.16, 1, 0.3, 1),
 			opacity 0.22s ease,
@@ -403,21 +569,32 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 	.wax-tray.is-visible .wax-stick__body {
 		opacity: 1;
-		transform: translateY(20px);
+		transform: translateY(calc(19px + var(--stick-dy, 0px))) rotate(var(--stick-rot, 0deg));
 		transition-delay: calc(var(--stick-i) * 16ms);
 	}
 
 	.wax-tray.is-visible .wax-stick:hover .wax-stick__body,
 	.wax-tray.is-visible .wax-stick:focus-visible .wax-stick__body {
-		transform: translateY(10px);
+		transform: translateY(calc(9px + var(--stick-dy, 0px) * 0.4)) rotate(calc(var(--stick-rot, 0deg) * 0.45));
 		transition-delay: 0ms;
-		filter: drop-shadow(2px 6px 8px rgba(24, 18, 12, 0.28));
+		filter:
+			drop-shadow(2px 7px 9px rgba(22, 16, 10, 0.34))
+			drop-shadow(-1px 2px 3px rgba(22, 16, 10, 0.16));
 	}
 
 	.wax-tray.is-visible .wax-stick[aria-pressed='true'] .wax-stick__body {
-		transform: translateY(-2px);
+		transform: translateY(-2px) rotate(calc(var(--stick-rot, 0deg) * 0.2));
 		transition-delay: 0ms;
-		filter: drop-shadow(2px 10px 14px rgba(24, 18, 12, 0.32));
+		filter:
+			drop-shadow(3px 11px 15px rgba(22, 16, 10, 0.38))
+			drop-shadow(-1px 2px 3px rgba(22, 16, 10, 0.18));
+	}
+
+	/* Physically missing from box while dropped on the floor */
+	.wax-tray.is-visible .wax-stick.is-dropped .wax-stick__body {
+		opacity: 0;
+		transform: translateY(-28px) scale(0.92) rotate(var(--stick-rot, 0deg));
+		transition-delay: 0ms;
 	}
 
 	.wax-stick__img {
@@ -426,6 +603,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		height: auto;
 		user-select: none;
 		-webkit-user-drag: none;
+		pointer-events: none;
 	}
 
 	/* Real Studio-Photographed Weathered Cardboard Front Sleeve */
@@ -437,9 +615,27 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		justify-content: space-between;
 		gap: 0.5rem;
 		padding: 0.62rem 0.9rem;
+		cursor: grab;
 		filter:
 			drop-shadow(var(--sh-x) var(--sh-y) var(--sh-blur) rgba(17, 15, 13, 0.22))
 			drop-shadow(0 2px 4px rgba(17, 15, 13, 0.1));
+	}
+
+	.wax-tray__sleeve:active {
+		cursor: grabbing;
+	}
+
+	/* Subtle inner paperboard edge occlusion shadow right where crayons tuck behind the front lip */
+	.wax-tray__sleeve::before {
+		content: '';
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		top: -5px;
+		height: 7px;
+		background: linear-gradient(180deg, rgba(24, 17, 10, 0) 0%, rgba(24, 17, 10, 0.26) 100%);
+		pointer-events: none;
+		z-index: 0;
 	}
 
 	.wax-tray__sleeve-img {
@@ -460,6 +656,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		display: flex;
 		align-items: center;
 		padding-left: 0.1rem;
+		pointer-events: none;
 	}
 
 	.wax-tray__swatch {
@@ -482,7 +679,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		z-index: 1;
 		display: inline-flex;
 		align-items: center;
-		gap: 0.25rem;
+		gap: 0.22rem;
 		flex-shrink: 0;
 	}
 
@@ -495,7 +692,8 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		padding: 0;
 		border-radius: 4px;
 		color: #423B32;
-		transition: color 0.18s ease, background-color 0.18s ease, opacity 0.18s ease;
+		cursor: pointer;
+		transition: color 0.18s ease, background-color 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
 	}
 
 	.wax-tray__action[hidden] {
@@ -513,9 +711,14 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		background: #38322C;
 	}
 
+	.wax-tray__action--gather {
+		color: #1F1B17;
+		background: rgba(32, 26, 18, 0.09);
+	}
+
 	.wax-tray__action:hover:not(:disabled) {
 		color: #111110;
-		background: rgba(32, 26, 18, 0.08);
+		background: rgba(32, 26, 18, 0.1);
 	}
 
 	.wax-tray__action:disabled {
@@ -527,25 +730,25 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		width: 1px;
 		height: 14px;
 		background: rgba(36, 30, 22, 0.24);
-		margin-inline: 0.12rem;
+		margin-inline: 0.1rem;
 	}
 
-	/* ── Mobile Layout (Zero horizontal overflow; hero-pinned -> bottom drawer) ── */
+	/* ── Mobile Layout (Zero horizontal overflow; hero-pinned + quiet scroll re-entry -> bottom drawer) ── */
 	@media (max-width: 768px) {
 		.wax-rig {
 			position: absolute;
-			top: 296px;
+			top: 284px;
 			right: 2.35rem;
 			z-index: 35;
 		}
 
-		/* Compact canvas bounds match RedThreadRenderer mobile origin (208, 40) so
-		   nothing ever extends past the right edge of narrow mobile viewports */
+		/* Compact canvas bounds match RedThreadRenderer mobile origin (204, 44) with width 236
+		   so right overhang is only 32px < 37.6px right inset (guaranteed 0px horizontal overflow) */
 		.wax-thread-canvas {
-			left: -208px;
-			top: -40px;
-			width: 240px;
-			height: 220px;
+			left: -204px;
+			top: -44px;
+			width: 236px;
+			height: 250px;
 		}
 
 		.wax-hanger {
@@ -563,6 +766,44 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			width: 58px;
 		}
 
+		/* Whisper-quiet floating mini DRAW box badge once scrolled past hero */
+		.wax-mobile-dock {
+			display: block;
+			position: fixed;
+			right: 0.9rem;
+			bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+			width: 46px;
+			padding: 0;
+			z-index: 58;
+			opacity: 0;
+			pointer-events: none;
+			transform: translateY(14px) scale(0.9) rotate(-8deg);
+			transition:
+				opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+				transform 0.36s cubic-bezier(0.16, 1, 0.3, 1);
+		}
+
+		.wax-mobile-dock.is-shown {
+			opacity: 1;
+			pointer-events: auto;
+			transform: translateY(0) scale(1) rotate(-4deg);
+		}
+
+		.wax-mobile-dock:active {
+			transform: translateY(1px) scale(0.95) rotate(-2deg);
+		}
+
+		.wax-mobile-dock__img {
+			display: block;
+			width: 46px;
+			height: auto;
+			user-select: none;
+			-webkit-user-drag: none;
+			filter:
+				drop-shadow(0 8px 16px rgba(17, 15, 13, 0.24))
+				drop-shadow(0 2px 4px rgba(17, 15, 13, 0.14));
+		}
+
 		.wax-rig[data-open='true'] {
 			z-index: 65;
 		}
@@ -572,7 +813,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		}
 
 		.wax-rig[data-open='true'] .wax-thread-canvas {
-			opacity: 0.35;
+			opacity: 0.32;
 		}
 
 		.wax-tray {
@@ -611,15 +852,16 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		}
 
 		.wax-tray__sleeve {
-			padding: 0.56rem 0.78rem;
+			padding: 0.56rem 0.72rem;
+			cursor: default;
 			filter:
 				drop-shadow(0 14px 28px rgba(17, 15, 13, 0.22))
 				drop-shadow(0 2px 5px rgba(17, 15, 13, 0.12));
 		}
 
 		.wax-tray__action {
-			width: 34px;
-			height: 34px;
+			width: 32px;
+			height: 32px;
 		}
 	}
 
@@ -627,7 +869,8 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		.wax-pack-btn,
 		.wax-box-photo,
 		.wax-tray,
-		.wax-stick__body {
+		.wax-stick__body,
+		.wax-mobile-dock {
 			transition-duration: 0.01ms !important;
 			transition-delay: 0ms !important;
 		}
@@ -645,17 +888,24 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 <script>
 	import { WAX_STICKS, WaxPaperEngine, createStickCursor, type WaxStick } from '../lib/wax-paper/engine';
-	import { HangingStringPhysics } from '../lib/wax-paper/rope';
+	import { HangingStringPhysics, type RopeFrame } from '../lib/wax-paper/rope';
 	import { RedThreadRenderer } from '../lib/wax-paper/thread-renderer';
+	import { CrayonFloorPhysics, type FloorCrayonSpec } from '../lib/wax-paper/floor-physics';
 
 	const rig = document.querySelector<HTMLElement>('[data-wax-rig]');
 	const hanger = document.querySelector<HTMLElement>('[data-wax-hanger]');
 	const threadCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-thread]');
 	const stage = document.querySelector<HTMLElement>('[data-wax-stage]');
+	const floorEl = document.querySelector<HTMLElement>('[data-wax-floor]');
+	const mobileDockBtn = document.querySelector<HTMLButtonElement>('[data-wax-mobile-dock]');
 	const openBtn = document.querySelector<HTMLButtonElement>('[data-wax-open]');
 	const tray = document.querySelector<HTMLElement>('[data-wax-tray]');
+	const sleeveEl = document.querySelector<HTMLElement>('[data-wax-sleeve]');
+	const trayTabEl = document.querySelector<HTMLElement>('[data-wax-tray-drag]');
 	const closeBtn = document.querySelector<HTMLButtonElement>('[data-wax-close]');
 	const scrollBtn = document.querySelector<HTMLButtonElement>('[data-wax-scroll]');
+	const spillBtn = document.querySelector<HTMLButtonElement>('[data-wax-spill]');
+	const gatherBtn = document.querySelector<HTMLButtonElement>('[data-wax-gather]');
 	const undoBtn = document.querySelector<HTMLButtonElement>('[data-wax-undo]');
 	const clearBtn = document.querySelector<HTMLButtonElement>('[data-wax-clear]');
 	const swatchEl = document.querySelector<HTMLElement>('[data-wax-swatch]');
@@ -666,29 +916,55 @@ const stickPhotos: Record<string, ImageMetadata> = {
 		hanger &&
 		threadCanvas &&
 		stage &&
+		floorEl &&
+		mobileDockBtn &&
 		openBtn &&
 		tray &&
+		sleeveEl &&
 		closeBtn &&
 		scrollBtn &&
+		spillBtn &&
+		gatherBtn &&
 		undoBtn &&
 		clearBtn &&
 		swatchEl
 	) {
 		const sticksById = new Map<string, WaxStick>(WAX_STICKS.map((s) => [s.id, s]));
+		const stickBtnById = new Map<string, HTMLButtonElement>();
+		const floorSpecs: FloorCrayonSpec[] = [];
+
+		for (const btn of stickBtns) {
+			const id = btn.dataset.waxStick;
+			if (!id) continue;
+			stickBtnById.set(id, btn);
+			const stick = sticksById.get(id);
+			const img = btn.querySelector<HTMLImageElement>('.wax-stick__img');
+			if (stick && img) {
+				floorSpecs.push({
+					stick,
+					photoSrc: img.currentSrc || img.src,
+					photoWidth: img.naturalWidth || Number(img.getAttribute('width')) || 92,
+					photoHeight: img.naturalHeight || Number(img.getAttribute('height')) || 624,
+				});
+			}
+		}
+
 		const mobileMql = window.matchMedia('(max-width: 768px)');
 		const touchOnlyMql = window.matchMedia('(pointer: coarse) and (hover: none)');
 		const reducedMql = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 		let isOpen = false;
 		let hoveredStickId: string | null = null;
+		let heldStickId: string | null = null;
 		let closeTimer: number | null = null;
+		let lastRopeFrame: RopeFrame | null = null;
 
 		const isMobile = () => mobileMql.matches;
 		const isTouchOnly = () => touchOnlyMql.matches;
 
 		function getCordLength(): number {
-			if (isMobile()) return 46;
-			return isOpen ? 76 : 164;
+			if (isMobile()) return 74;
+			return isOpen ? 108 : 234;
 		}
 
 		function syncMobileWallPin() {
@@ -699,20 +975,186 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			const heroMeta = document.querySelector<HTMLElement>('.lux-hero__meta');
 			if (!heroMeta) return;
 			const rect = heroMeta.getBoundingClientRect();
-			const docTop = Math.round(rect.top + window.scrollY - 16);
+			const docTop = Math.round(rect.top + window.scrollY - 26);
 			rig!.style.top = `${docTop}px`;
+		}
+
+		function syncMobileScrollDock() {
+			if (!isMobile() || isOpen) {
+				mobileDockBtn!.classList.remove('is-shown');
+				mobileDockBtn!.setAttribute('aria-expanded', String(isOpen));
+				return;
+			}
+			const packRect = openBtn!.getBoundingClientRect();
+			// Show the quiet mini box dock once the hero hanging box scrolls out of view
+			const heroBoxOffscreen = packRect.bottom < 76;
+			mobileDockBtn!.classList.toggle('is-shown', heroBoxOffscreen);
+			mobileDockBtn!.setAttribute('aria-expanded', 'false');
 		}
 
 		syncMobileWallPin();
 
-		const threadRenderer = new RedThreadRenderer(threadCanvas);
+		const threadRenderer = new RedThreadRenderer(threadCanvas, {
+			nailSrc: threadCanvas.dataset.nailSrc,
+			nailHeadSrc: threadCanvas.dataset.nailHeadSrc,
+			onAssetReady() {
+				if (lastRopeFrame) {
+					threadRenderer.render(lastRopeFrame);
+				}
+			},
+		});
 		threadRenderer.setCompact(isMobile());
 
+		const floorPhysics = new CrayonFloorPhysics({
+			container: floorEl,
+			specs: floorSpecs,
+			reducedMotion: reducedMql.matches,
+			isMobile,
+			getReturnTarget(stickId) {
+				if (isOpen) {
+					const btn = stickBtnById.get(stickId);
+					if (btn) {
+						const r = btn.getBoundingClientRect();
+						if (r.width > 0 && r.height > 0) {
+							return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.4 };
+						}
+					}
+				}
+				if (isMobile() && mobileDockBtn!.classList.contains('is-shown')) {
+					const r = mobileDockBtn!.getBoundingClientRect();
+					return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+				}
+				const r = openBtn!.getBoundingClientRect();
+				if (r.width > 0 && r.height > 0) {
+					return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+				}
+				return { x: window.innerWidth - 64, y: 200 };
+			},
+			isOverTray(clientX, clientY) {
+				if (!isOpen || tray!.hidden) return false;
+				const r = tray!.getBoundingClientRect();
+				return (
+					clientX >= r.left - 6 &&
+					clientX <= r.right + 6 &&
+					clientY >= r.top - 6 &&
+					clientY <= r.bottom + 6
+				);
+			},
+			onDroppedChange(droppedIds) {
+				for (const [id, btn] of stickBtnById.entries()) {
+					const isDropped = droppedIds.has(id);
+					btn.classList.toggle('is-dropped', isDropped);
+					btn.tabIndex = isDropped ? -1 : 0;
+				}
+				const count = droppedIds.size;
+				gatherBtn!.hidden = count === 0;
+				spillBtn!.hidden = count >= WAX_STICKS.length;
+			},
+			onPickUp(stickId) {
+				// Quick tap/click picks the crayon straight off the floor and activates it for drawing
+				if (!isOpen) {
+					openPack(stickId);
+				} else {
+					engine.setActiveStick(stickId);
+				}
+			},
+			onReturnToBox() {
+				if (!isMobile()) {
+					rope.impulse((Math.random() - 0.5) * 2.2, 1.4, (Math.random() - 0.5) * 0.14);
+				}
+			},
+			onHoldChange(stickId) {
+				heldStickId = stickId;
+				document.body.classList.toggle('is-holding-crayon', stickId !== null);
+				if (stickId !== null && engine.getActiveStick()) {
+					engine.setActiveStick(null);
+				}
+				updateSwatch(heldStickId ?? hoveredStickId ?? engine.getActiveStick()?.id ?? null);
+			},
+			onDrawStart(stickId, pageX, pageY) {
+				engine.beginExternalStroke(stickId, pageX, pageY);
+			},
+			onDrawMove(_stickId, pageX, pageY) {
+				engine.moveExternalStroke(pageX, pageY);
+			},
+			onDrawEnd() {
+				engine.endExternalStroke();
+			},
+		});
+
+		function getBoxViewportCenter(): { x: number; y: number } {
+			if (isOpen) {
+				const r = tray!.getBoundingClientRect();
+				if (r.width > 0) {
+					return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.45 };
+				}
+			}
+			const r = openBtn!.getBoundingClientRect();
+			return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.55 };
+		}
+
+		function spillCrayons(count: number, biasVx = 0, biasVy = 0) {
+			const available = WAX_STICKS.map((s) => s.id).filter((id) => !floorPhysics.isDropped(id));
+			if (available.length === 0) return;
+
+			// Pick random loose crayons from what remains in the box
+			const chosen: string[] = [];
+			const pool = [...available];
+			const targetCount = Math.min(count, pool.length);
+			for (let i = 0; i < targetCount; i++) {
+				const pickIdx = Math.floor(Math.random() * pool.length);
+				chosen.push(pool.splice(pickIdx, 1)[0]);
+			}
+
+			const center = getBoxViewportCenter();
+			chosen.forEach((id, i) => {
+				// If dropping the currently active crayon, put it down cleanly
+				if (engine.getActiveStick()?.id === id) {
+					engine.setActiveStick(null);
+				}
+
+				const btn = stickBtnById.get(id);
+				let spawnX = center.x + (Math.random() - 0.5) * 44;
+				let spawnY = center.y + (Math.random() - 0.5) * 18;
+				if (isOpen && btn) {
+					const r = btn.getBoundingClientRect();
+					if (r.width > 0) {
+						spawnX = r.left + r.width * 0.5;
+						spawnY = r.top + r.height * 0.35;
+					}
+				}
+
+				const spread = (i - (chosen.length - 1) * 0.5) * 145;
+				const vx = biasVx + spread + (Math.random() - 0.5) * 180;
+				const vy = biasVy - 140 - Math.random() * 190;
+				floorPhysics.dropCrayon(id, {
+					x: spawnX,
+					y: spawnY,
+					vx,
+					vy,
+					angleRad: (Math.random() - 0.5) * 0.9,
+					angVel: (vx >= 0 ? 1 : -1) * (3.5 + Math.random() * 5.5),
+				});
+			});
+		}
+
+		function syncFloorInset() {
+			if (isMobile() && isOpen) {
+				const r = tray!.getBoundingClientRect();
+				floorPhysics.setFloorBottomInset(r.height > 20 ? r.height + 20 : 156);
+			} else {
+				floorPhysics.setFloorBottomInset(12);
+			}
+		}
+
 		const rope = new HangingStringPhysics({
-			segments: 16,
+			segments: 22,
 			length: getCordLength(),
+			gravity: 1380,
+			damping: 0.989,
 			reducedMotion: reducedMql.matches,
 			onFrame(frame) {
+				lastRopeFrame = frame;
 				threadRenderer.render(frame);
 
 				if (isMobile() && isOpen) {
@@ -724,6 +1166,10 @@ const stickPhotos: Record<string, ImageMetadata> = {
 				rig!.style.setProperty('--sh-y', `${frame.shadowY.toFixed(1)}px`);
 				rig!.style.setProperty('--sh-blur', `${(frame.shadowBlur * 0.72).toFixed(1)}px`);
 			},
+			onShake(evt) {
+				const howMany = evt.intensity > 1.15 ? 3 : evt.intensity > 0.75 ? 2 : 1;
+				spillCrayons(howMany, evt.vx * 24, Math.min(80, evt.vy * 14));
+			},
 		});
 
 		const engine = new WaxPaperEngine(stage, ({ strokeCount, activeStickId }) => {
@@ -731,7 +1177,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			clearBtn.disabled = strokeCount === 0;
 			updateStickUI(activeStickId);
 			updateCursor(activeStickId);
-			updateSwatch(hoveredStickId ?? activeStickId);
+			updateSwatch(heldStickId ?? hoveredStickId ?? activeStickId);
 		});
 
 		function updateStickUI(activeId: string | null) {
@@ -769,8 +1215,11 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 		updateSwatch(null);
 
-		function openPack() {
-			if (isOpen) return;
+		function openPack(preferredStickId?: string) {
+			if (isOpen) {
+				if (preferredStickId) engine.setActiveStick(preferredStickId);
+				return;
+			}
 			isOpen = true;
 			if (closeTimer !== null) {
 				window.clearTimeout(closeTimer);
@@ -779,6 +1228,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			rig!.dataset.open = 'true';
 			openBtn!.setAttribute('aria-expanded', 'true');
 			tray!.hidden = false;
+			syncMobileScrollDock();
 
 			if (isMobile()) {
 				hanger!.style.transform = '';
@@ -787,13 +1237,20 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			rope.setLength(getCordLength());
 			rope.setHeavyDamping(true);
 			if (!isMobile()) {
-				rope.impulse(-3.2, 2.2, -0.25);
+				rope.impulse(-3.4, 2.4, -0.24);
 			}
 
 			requestAnimationFrame(() => {
 				tray!.classList.add('is-visible');
-				if (!isMobile() && !isTouchOnly() && !engine.getActiveStick()) {
-					engine.setActiveStick(WAX_STICKS[0].id);
+				syncFloorInset();
+				if (preferredStickId) {
+					engine.setActiveStick(preferredStickId);
+				} else if (!isMobile() && !isTouchOnly() && !engine.getActiveStick()) {
+					// Pick the first crayon that is still inside the box
+					const firstAvailable = WAX_STICKS.find((s) => !floorPhysics.isDropped(s.id));
+					if (firstAvailable) {
+						engine.setActiveStick(firstAvailable.id);
+					}
 				} else {
 					updateSwatch(engine.getActiveStick()?.id ?? null);
 				}
@@ -811,19 +1268,27 @@ const stickPhotos: Record<string, ImageMetadata> = {
 
 			rope.setHeavyDamping(false);
 			rope.setLength(getCordLength());
-			rope.impulse(3.8, 3.6, 0.35);
+			rope.impulse(4.2, 4.0, 0.36);
+
+			syncFloorInset();
+			syncMobileScrollDock();
 
 			closeTimer = window.setTimeout(() => {
 				if (!isOpen) tray!.hidden = true;
 			}, 260);
 
 			if (restoreFocus) {
-				openBtn!.focus();
+				if (isMobile() && mobileDockBtn!.classList.contains('is-shown')) {
+					mobileDockBtn!.focus();
+				} else {
+					openBtn!.focus();
+				}
 			}
 		}
 
-		/* ── Grab, Drag & Swing on the Closed Hanging Box vs Click to Open ──── */
+		/* ── Grab, Drag, Swing & Shake on Both Closed Box and Open Desktop Tray ──── */
 		let dragState: {
+			target: HTMLElement;
 			pointerId: number;
 			startClientX: number;
 			startClientY: number;
@@ -832,6 +1297,7 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			lastTime: number;
 			vx: number;
 			vy: number;
+			anchorOffsetY: number;
 			isDragging: boolean;
 		} | null = null;
 		let suppressNextClick = false;
@@ -841,81 +1307,98 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			return { x: clientX - rect.left, y: clientY - rect.top };
 		}
 
-		openBtn.addEventListener('pointerdown', (e) => {
-			if (isOpen || (e.button !== 0 && e.pointerType === 'mouse')) return;
-			dragState = {
-				pointerId: e.pointerId,
-				startClientX: e.clientX,
-				startClientY: e.clientY,
-				lastClientX: e.clientX,
-				lastClientY: e.clientY,
-				lastTime: performance.now(),
-				vx: 0,
-				vy: 0,
-				isDragging: false,
-			};
-			try {
-				openBtn.setPointerCapture(e.pointerId);
-			} catch {
-				// Ignore synthetic events
-			}
-		});
+		function attachRopeDragHandle(el: HTMLElement, allowWhenOpen: boolean, anchorOffsetY: number) {
+			el.addEventListener('pointerdown', (e) => {
+				if (e.button !== 0 && e.pointerType === 'mouse') return;
+				if (allowWhenOpen && (!isOpen || isMobile())) return;
+				if (!allowWhenOpen && isOpen) return;
+				// Don't hijack clicks on action buttons inside the sleeve
+				if (allowWhenOpen && (e.target as HTMLElement | null)?.closest('button')) return;
 
-		openBtn.addEventListener('pointermove', (e) => {
-			if (!dragState || e.pointerId !== dragState.pointerId) return;
-			const moved = Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY);
-			const now = performance.now();
-			const dt = Math.max(8, now - dragState.lastTime);
-			dragState.vx = ((e.clientX - dragState.lastClientX) / dt) * 16;
-			dragState.vy = ((e.clientY - dragState.lastClientY) / dt) * 16;
-			dragState.lastClientX = e.clientX;
-			dragState.lastClientY = e.clientY;
-			dragState.lastTime = now;
-
-			if (!dragState.isDragging && moved > 6 && !reducedMql.matches) {
-				dragState.isDragging = true;
-				const local = clientToLocalRig(e.clientX, e.clientY);
-				rope.startDrag(local.x, local.y - 42);
-			}
-
-			if (dragState.isDragging) {
-				const local = clientToLocalRig(e.clientX, e.clientY);
-				rope.moveDrag(local.x, local.y - 42);
-			}
-		});
-
-		function finishBoxPointer(e: PointerEvent) {
-			if (!dragState || e.pointerId !== dragState.pointerId) return;
-			const wasDragging = dragState.isDragging;
-			const vx = dragState.vx;
-			const vy = dragState.vy;
-			dragState = null;
-
-			try {
-				if (openBtn!.hasPointerCapture(e.pointerId)) {
-					openBtn!.releasePointerCapture(e.pointerId);
+				dragState = {
+					target: el,
+					pointerId: e.pointerId,
+					startClientX: e.clientX,
+					startClientY: e.clientY,
+					lastClientX: e.clientX,
+					lastClientY: e.clientY,
+					lastTime: performance.now(),
+					vx: 0,
+					vy: 0,
+					anchorOffsetY,
+					isDragging: false,
+				};
+				try {
+					el.setPointerCapture(e.pointerId);
+				} catch {
+					// Ignore synthetic events
 				}
-			} catch {
-				// Ignore
-			}
+			});
 
-			if (wasDragging) {
-				suppressNextClick = true;
-				rope.endDrag(vx * 0.85, vy * 0.85);
-				window.setTimeout(() => {
-					suppressNextClick = false;
-				}, 80);
-			}
+			el.addEventListener('pointermove', (e) => {
+				if (!dragState || dragState.target !== el || e.pointerId !== dragState.pointerId) return;
+				const moved = Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY);
+				const now = performance.now();
+				const dt = Math.max(8, now - dragState.lastTime);
+				dragState.vx = ((e.clientX - dragState.lastClientX) / dt) * 16;
+				dragState.vy = ((e.clientY - dragState.lastClientY) / dt) * 16;
+				dragState.lastClientX = e.clientX;
+				dragState.lastClientY = e.clientY;
+				dragState.lastTime = now;
+
+				if (!dragState.isDragging && moved > 6 && !reducedMql.matches) {
+					dragState.isDragging = true;
+					const local = clientToLocalRig(e.clientX, e.clientY);
+					rope.startDrag(local.x, local.y - dragState.anchorOffsetY);
+				}
+
+				if (dragState.isDragging) {
+					const local = clientToLocalRig(e.clientX, e.clientY);
+					rope.moveDrag(local.x, local.y - dragState.anchorOffsetY);
+				}
+			});
+
+			const finishPointer = (e: PointerEvent) => {
+				if (!dragState || dragState.target !== el || e.pointerId !== dragState.pointerId) return;
+				const wasDragging = dragState.isDragging;
+				const vx = dragState.vx;
+				const vy = dragState.vy;
+				dragState = null;
+
+				try {
+					if (el.hasPointerCapture(e.pointerId)) {
+						el.releasePointerCapture(e.pointerId);
+					}
+				} catch {
+					// Ignore
+				}
+
+				if (wasDragging) {
+					if (!allowWhenOpen) {
+						suppressNextClick = true;
+						window.setTimeout(() => {
+							suppressNextClick = false;
+						}, 80);
+					}
+					rope.endDrag(vx * 0.9, vy * 0.9);
+				}
+			};
+
+			el.addEventListener('pointerup', finishPointer);
+			el.addEventListener('pointercancel', finishPointer);
 		}
 
-		openBtn.addEventListener('pointerup', finishBoxPointer);
-		openBtn.addEventListener('pointercancel', finishBoxPointer);
+		attachRopeDragHandle(openBtn, false, 44);
+		attachRopeDragHandle(sleeveEl, true, 96);
+		if (trayTabEl) {
+			attachRopeDragHandle(trayTabEl, true, 8);
+		}
 
 		let lastHoverX = 0;
 		openBtn.addEventListener('pointerenter', (e) => {
 			if (isOpen || dragState) return;
 			const dir = e.clientX >= lastHoverX ? 1 : -1;
-			rope.impulse(dir * 2.6, 0.4, dir * 0.24);
+			rope.impulse(dir * 2.8, 0.45, dir * 0.25);
 		});
 		window.addEventListener(
 			'pointermove',
@@ -930,12 +1413,24 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			openPack();
 		});
 
+		mobileDockBtn.addEventListener('click', () => openPack());
 		closeBtn.addEventListener('click', () => closePack(true));
 		scrollBtn.addEventListener('click', () => engine.setActiveStick(null));
 		undoBtn.addEventListener('click', () => engine.undo());
 		clearBtn.addEventListener('click', () => engine.clear());
 
-		/* ── Scroll Inertia Coupling ────────────────────────────────────────── */
+		spillBtn.addEventListener('click', () => {
+			if (!isMobile()) {
+				rope.impulse(-8.5, 4.2, -0.75);
+			}
+			spillCrayons(isMobile() ? 2 : 3, isMobile() ? 0 : -180, -180);
+		});
+
+		gatherBtn.addEventListener('click', () => {
+			floorPhysics.gatherAll();
+		});
+
+		/* ── Scroll Inertia Coupling + Mobile Scroll Persistence ────────────── */
 		let lastScrollY = window.scrollY;
 		let lastScrollTime = performance.now();
 		window.addEventListener(
@@ -947,34 +1442,120 @@ const stickPhotos: Record<string, ImageMetadata> = {
 				lastScrollY = window.scrollY;
 				lastScrollTime = now;
 
+				syncMobileScrollDock();
+
 				if (Math.abs(dy) < 1) return;
 				const vel = dy / dt;
 				const scale = isOpen ? 0.2 : 1.0;
-				const swayX = Math.sin(now * 0.008) * Math.min(2.8, Math.abs(vel) * 1.45) + vel * 0.65;
-				const bobY = Math.max(-5.5, Math.min(5.5, vel * 2.2));
-				rope.impulse(swayX * scale, bobY * scale, swayX * 0.045 * scale);
+				const swayX = Math.sin(now * 0.008) * Math.min(3.2, Math.abs(vel) * 1.55) + vel * 0.7;
+				const bobY = Math.max(-6.0, Math.min(6.0, vel * 2.4));
+				rope.impulse(swayX * scale, bobY * scale, swayX * 0.048 * scale);
 			},
 			{ passive: true }
 		);
 
-		/* ── Sync Mobile Pin, Cord Length & Thread Resolution ───────────────── */
+		/* ── Sync Mobile Pin, Cord Length, Thread Resolution & Floor Inset ──── */
 		const handleLayoutSync = () => {
 			syncMobileWallPin();
+			syncMobileScrollDock();
 			threadRenderer.setCompact(isMobile());
 			threadRenderer.configureResolution();
 			rope.setLength(getCordLength());
+			syncFloorInset();
 			updateStickUI(engine.getActiveStick()?.id ?? null);
 			updateSwatch(hoveredStickId ?? engine.getActiveStick()?.id ?? null);
 		};
 		window.addEventListener('resize', handleLayoutSync, { passive: true });
 		mobileMql.addEventListener('change', handleLayoutSync);
+		reducedMql.addEventListener('change', () => {
+			floorPhysics.setReducedMotion(reducedMql.matches);
+		});
+		syncMobileScrollDock();
 
-		/* ── Stick Selection & Hover Pigment Swatch ─────────────────────────── */
+		/* ── Stick Selection, Pull-Out Drag to Drop & Hover Pigment Swatch ──── */
+		let stickPull: {
+			id: string;
+			btn: HTMLButtonElement;
+			pointerId: number;
+			startX: number;
+			startY: number;
+			pulledOut: boolean;
+		} | null = null;
+		let suppressStickClickId: string | null = null;
+
 		for (const btn of stickBtns) {
 			const id = btn.dataset.waxStick;
 			if (!id) continue;
 
+			btn.addEventListener('pointerdown', (e) => {
+				if (e.button !== 0 && e.pointerType === 'mouse') return;
+				if (floorPhysics.isDropped(id)) return;
+				stickPull = {
+					id,
+					btn,
+					pointerId: e.pointerId,
+					startX: e.clientX,
+					startY: e.clientY,
+					pulledOut: false,
+				};
+				try {
+					btn.setPointerCapture(e.pointerId);
+				} catch {
+					// Ignore synthetic events
+				}
+			});
+
+			btn.addEventListener('pointermove', (e) => {
+				if (!stickPull || stickPull.btn !== btn || e.pointerId !== stickPull.pointerId) return;
+				if (!stickPull.pulledOut) {
+					const dist = Math.hypot(e.clientX - stickPull.startX, e.clientY - stickPull.startY);
+					if (dist > 14) {
+						stickPull.pulledOut = true;
+						if (engine.getActiveStick()?.id === id) {
+							engine.setActiveStick(null);
+						}
+						try {
+							if (btn.hasPointerCapture(e.pointerId)) {
+								btn.releasePointerCapture(e.pointerId);
+							}
+						} catch {
+							// Ignore
+						}
+						floorPhysics.startPulledCrayon(id, e.clientX, e.clientY, e.pointerId);
+						if (!isMobile()) {
+							rope.impulse((e.clientX - stickPull.startX) * 0.14, -1.6, 0.12);
+						}
+					}
+				}
+			});
+
+			const finishStickPull = (e: PointerEvent) => {
+				if (!stickPull || stickPull.btn !== btn || e.pointerId !== stickPull.pointerId) return;
+				const wasPulled = stickPull.pulledOut;
+				const pulledId = stickPull.id;
+				stickPull = null;
+
+				try {
+					if (btn.hasPointerCapture(e.pointerId)) {
+						btn.releasePointerCapture(e.pointerId);
+					}
+				} catch {
+					// Ignore
+				}
+
+				if (wasPulled) {
+					suppressStickClickId = pulledId;
+					window.setTimeout(() => {
+						if (suppressStickClickId === pulledId) suppressStickClickId = null;
+					}, 90);
+				}
+			};
+
+			btn.addEventListener('pointerup', finishStickPull);
+			btn.addEventListener('pointercancel', finishStickPull);
+
 			btn.addEventListener('click', () => {
+				if (suppressStickClickId === id || floorPhysics.isDropped(id)) return;
 				const current = engine.getActiveStick()?.id ?? null;
 				engine.setActiveStick(current === id ? null : id);
 			});
@@ -1004,12 +1585,24 @@ const stickPhotos: Record<string, ImageMetadata> = {
 			});
 		}
 
+		// Clear pull state once window pointerup fires after releasing a pulled crayon
+		window.addEventListener('pointerup', (e) => {
+			if (stickPull && stickPull.pulledOut && e.pointerId === stickPull.pointerId) {
+				const pulledId = stickPull.id;
+				stickPull = null;
+				suppressStickClickId = pulledId;
+				window.setTimeout(() => {
+					if (suppressStickClickId === pulledId) suppressStickClickId = null;
+				}, 90);
+			}
+		});
+
 		/* ── Keyboard Shortcuts (⌘Z Undo, Esc Put Down / Close) ────────────── */
 		document.addEventListener('keydown', (e) => {
 			if (document.body.classList.contains('is-modal-open')) return;
 
 			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-				if (engine.getStrokeCount() > 0 && (isOpen || engine.getActiveStick())) {
+				if (engine.getStrokeCount() > 0 && (isOpen || engine.getActiveStick() || floorPhysics.getDroppedCount() > 0)) {
 					e.preventDefault();
 					engine.undo();
 				}

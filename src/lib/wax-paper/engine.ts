@@ -218,6 +218,7 @@ export class WaxPaperEngine {
 	private currentStroke: WaxStroke | null = null;
 	private currentRng: (() => number) | null = null;
 	private activePointerId: number | null = null;
+	private externalStrokeActive = false;
 	private lastPoint: { x: number; y: number; time: number; weight: number } | null = null;
 	private lastMid: { x: number; y: number } | null = null;
 	private stageWidth = 0;
@@ -252,6 +253,117 @@ export class WaxPaperEngine {
 
 	public getStrokeCount(): number {
 		return this.strokes.length;
+	}
+
+	public isExternalStrokeActive(): boolean {
+		return this.externalStrokeActive;
+	}
+
+	/**
+	 * Start a programmatic wax stroke driven directly by a held physical crayon
+	 * (pulled from the box or picked up off the viewport floor).
+	 */
+	public beginExternalStroke(stickId: string, pageX: number, pageY: number, pressure = 0.88): void {
+		const stick = this.sticksById.get(stickId);
+		if (!stick) return;
+		if (this.externalStrokeActive) {
+			this.endExternalStroke();
+		}
+
+		this.syncStageDimensions();
+		const cx = this.getCenterX();
+		const weight = Math.min(1, Math.max(0.45, pressure));
+		const seed = ((Date.now() ^ Math.floor(pageX * 73) ^ Math.floor(pageY * 151)) >>> 0) || 1;
+
+		const stroke: WaxStroke = {
+			stickId,
+			seed,
+			points: [{ dx: pageX - cx, y: pageY, weight }],
+			minY: pageY,
+			maxY: pageY,
+		};
+
+		this.externalStrokeActive = true;
+		this.currentStroke = stroke;
+		this.currentRng = mulberry32(seed);
+		this.lastPoint = { x: pageX, y: pageY, time: performance.now(), weight };
+		this.lastMid = { x: pageX, y: pageY };
+
+		this.stampNib(pageX, pageY, 0, weight, stick, this.currentRng);
+	}
+
+	/** Continue an active physical-crayon stroke at document coordinates (pageX, pageY) */
+	public moveExternalStroke(pageX: number, pageY: number, pressure?: number): void {
+		if (!this.externalStrokeActive || !this.currentStroke || !this.lastPoint || !this.lastMid || !this.currentRng) {
+			return;
+		}
+		const stick = this.sticksById.get(this.currentStroke.stickId);
+		if (!stick) return;
+
+		const dx = pageX - this.lastPoint.x;
+		const dy = pageY - this.lastPoint.y;
+		const dist = Math.hypot(dx, dy);
+		if (dist < 1.2) return;
+
+		const now = performance.now();
+		const dt = Math.max(1, now - this.lastPoint.time);
+		const velocity = dist / dt;
+		const velWeight = Math.max(0.46, Math.min(1, 1.0 - Math.max(0, velocity - 0.38) * 0.25));
+		const targetWeight = pressure !== undefined ? Math.min(1, Math.max(0.42, pressure)) : velWeight;
+		const weight = this.lastPoint.weight * 0.62 + targetWeight * 0.38;
+
+		const midX = (this.lastPoint.x + pageX) * 0.5;
+		const midY = (this.lastPoint.y + pageY) * 0.5;
+
+		this.renderQuadCurve(
+			this.lastMid.x,
+			this.lastMid.y,
+			this.lastPoint.x,
+			this.lastPoint.y,
+			midX,
+			midY,
+			this.lastPoint.weight,
+			weight,
+			stick,
+			this.currentRng
+		);
+
+		const cx = this.getCenterX();
+		this.currentStroke.points.push({ dx: pageX - cx, y: pageY, weight });
+		if (pageY < this.currentStroke.minY) this.currentStroke.minY = pageY;
+		if (pageY > this.currentStroke.maxY) this.currentStroke.maxY = pageY;
+
+		this.lastPoint = { x: pageX, y: pageY, time: now, weight };
+		this.lastMid = { x: midX, y: midY };
+	}
+
+	/** Commit and finish an active physical-crayon stroke */
+	public endExternalStroke(): void {
+		if (!this.externalStrokeActive) return;
+
+		if (this.currentStroke && this.lastPoint && this.lastMid && this.currentRng) {
+			const stick = this.sticksById.get(this.currentStroke.stickId);
+			if (stick) {
+				this.renderLineSegment(
+					this.lastMid.x,
+					this.lastMid.y,
+					this.lastPoint.x,
+					this.lastPoint.y,
+					this.lastPoint.weight,
+					this.lastPoint.weight,
+					stick,
+					this.currentRng
+				);
+			}
+			this.strokes.push(this.currentStroke);
+			this.emitState();
+		}
+
+		this.externalStrokeActive = false;
+		this.currentStroke = null;
+		this.currentRng = null;
+		this.lastPoint = null;
+		this.lastMid = null;
 	}
 
 	public undo(): void {
@@ -631,39 +743,39 @@ export class WaxPaperEngine {
 
 		const cosA = Math.cos(angle);
 		const sinA = Math.sin(angle);
-		const rx = radius * 0.86;
-		const ry = radius * 1.16;
-		const grainCount = Math.round(22 + weight * 20);
-		const opacityBoost = stick.isLight ? 1.15 : 1.0;
+		const rx = radius * 0.88;
+		const ry = radius * 1.18;
+		const grainCount = Math.round(28 + weight * 24);
+		const opacityBoost = stick.isLight ? 1.18 : 1.05;
 
 		for (let i = 0; i < grainCount; i++) {
 			const u = (rng() + rng() - 1) * rx;
 			const v = (rng() + rng() - 1) * ry;
 			const distNorm = Math.hypot(u / rx, v / ry);
-			if (distNorm > 1.05) continue;
+			if (distNorm > 1.08) continue;
 
 			const gx = worldX + u * cosA - v * sinA;
 			const gy = worldY + u * sinA + v * cosA;
 			const tooth = this.sampleTooth(gx, gy);
 
-			// Paper tooth valley skip: preserves physical wax grain over both white paper and dark photos
-			const threshold = 0.46 - weight * 0.24 + distNorm * 0.16;
+			// Paper tooth valley skip: rich waxy core under pressure, authentic dry skip along edges
+			const threshold = 0.43 - weight * 0.25 + distNorm * 0.19;
 			if (tooth < threshold) continue;
 
 			const peakStrength = Math.min(1, (tooth - threshold) / (1 - threshold + 0.001));
-			const edgeFade = Math.max(0, 1 - distNorm * 0.6);
+			const edgeFade = Math.max(0, 1 - distNorm * 0.56);
 			const alpha = Math.min(
-				0.82,
-				(0.19 + peakStrength * 0.54) * edgeFade * (0.68 + weight * 0.38) * opacityBoost
+				0.88,
+				(0.22 + peakStrength * 0.58) * edgeFade * (0.72 + weight * 0.38) * opacityBoost
 			);
 
-			const jitter = Math.round((rng() - 0.5) * 14);
+			const jitter = Math.round((rng() - 0.5) * 16);
 			const r = Math.min(255, Math.max(0, rgb.r + jitter));
 			const g = Math.min(255, Math.max(0, rgb.g + jitter));
 			const b = Math.min(255, Math.max(0, rgb.b + jitter));
 
-			const fw = 1.25 + rng() * 1.95;
-			const fh = 1.0 + rng() * 1.65;
+			const fw = 1.3 + rng() * 2.15;
+			const fh = 1.05 + rng() * 1.8;
 
 			for (const entry of tileEntries) {
 				const ly = gy - entry.top;
