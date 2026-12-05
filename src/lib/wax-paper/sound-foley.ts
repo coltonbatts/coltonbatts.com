@@ -429,7 +429,7 @@ export class TactileFoleyEngine {
 		this.triggerNoiseBurst(ctx, t, 1380 + Math.random() * 480, 1.35, 0.065, 0.095);
 	}
 
-	/** Comedic wet splash + glugging water droplets when "Clean Page" dumps water on the paper */
+	/** Broad wet splash across the paper sheet + soft damp-rag paper crinkle as fibers swell */
 	public playWaterPour(): void {
 		if (this.muted) return;
 		const ctx = this.getReadyContext();
@@ -437,43 +437,47 @@ export class TactileFoleyEngine {
 
 		const t = ctx.currentTime;
 
-		// Soft liquid splash wash
+		// Broad sweeping liquid splash wash across the sheet
 		const src = ctx.createBufferSource();
 		src.buffer = this.noiseBuffer;
 
 		const filter = ctx.createBiquadFilter();
 		filter.type = 'bandpass';
-		filter.Q.value = 1.4;
-		filter.frequency.setValueAtTime(1650, t);
-		filter.frequency.exponentialRampToValueAtTime(520, t + 0.34);
+		filter.Q.value = 1.05;
+		filter.frequency.setValueAtTime(1950, t);
+		filter.frequency.exponentialRampToValueAtTime(420, t + 0.48);
 
 		const gain = ctx.createGain();
 		gain.gain.setValueAtTime(0.0001, t);
-		gain.gain.linearRampToValueAtTime(0.26, t + 0.035);
-		gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+		gain.gain.linearRampToValueAtTime(0.3, t + 0.045);
+		gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.54);
 
 		src.connect(filter);
 		filter.connect(gain);
 		gain.connect(this.masterGain);
-		src.start(t, Math.random() * 0.5, 0.42);
+		src.start(t, Math.random() * 0.5, 0.58);
 
-		// 4 tiny staggered water droplet plinks
-		for (let i = 0; i < 4; i++) {
-			const dt = 0.04 + i * 0.065 + Math.random() * 0.025;
+		// 3 faint staggered water droplets
+		for (let i = 0; i < 3; i++) {
+			const dt = 0.05 + i * 0.08 + Math.random() * 0.025;
 			const osc = ctx.createOscillator();
 			const g = ctx.createGain();
-			const base = 520 + Math.random() * 420;
+			const base = 460 + Math.random() * 380;
 			osc.type = 'sine';
 			osc.frequency.setValueAtTime(base, t + dt);
-			osc.frequency.exponentialRampToValueAtTime(base * 1.95, t + dt + 0.045);
+			osc.frequency.exponentialRampToValueAtTime(base * 1.85, t + dt + 0.048);
 			g.gain.setValueAtTime(0.0001, t + dt);
-			g.gain.linearRampToValueAtTime(0.085, t + dt + 0.006);
-			g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.052);
+			g.gain.linearRampToValueAtTime(0.075, t + dt + 0.006);
+			g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.055);
 			osc.connect(g);
 			g.connect(this.masterGain);
 			osc.start(t + dt);
-			osc.stop(t + dt + 0.056);
+			osc.stop(t + dt + 0.06);
 		}
+
+		// Subtle delayed damp-paper swelling crinkle (0.38s -> 0.85s) as the sheet begins to cockle
+		this.triggerNoiseBurst(ctx, t + 0.38, 1280, 2.2, 0.065, 0.19);
+		this.triggerNoiseBurst(ctx, t + 0.58, 960, 1.9, 0.05, 0.24);
 	}
 
 	/** Soft damp towel blot / tiny wet squeegee squeak as helpers mop up water puddles */

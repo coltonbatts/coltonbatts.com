@@ -98,6 +98,23 @@ body {
   will-change: transform, box-shadow;
 }
 
+/* Subtle damped buckle on mounted prints & headings when the whole sheet is soaked with water */
+body.is-paper-wet .lux-hero__plate-wrap:not(.is-print-peeling),
+body.is-paper-wet .lux-print:not(.is-print-peeling) {
+  perspective: 1200px;
+}
+
+body.is-paper-wet .lux-hero__plate-btn:not(.is-peeled),
+body.is-paper-wet .lux-print__trigger:not(.is-peeled) {
+  transform: rotateX(calc(var(--paper-wet, 0) * 1.45deg)) rotateY(calc(var(--paper-wet, 0) * -0.9deg)) skewY(calc(var(--paper-wet, 0) * 0.28deg));
+  transition: transform 0.65s ease-out;
+}
+
+body.is-paper-wet .lux-hero__statement {
+  transform: skewY(calc(var(--paper-wet, 0) * -0.35deg));
+  transition: transform 0.65s ease-out;
+}
+
 /* Lazy physical letterpress word tokens (only injected after first impact; zero resting bloat) */
 .lux-type-word {
   display: inline-block;

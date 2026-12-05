@@ -960,36 +960,48 @@ export class GalleryCaretakers {
 				if (job.kind === 'mop_water') {
 					a.isScrubbing = false;
 					const desiredFootX = job.x - a.facing * 10;
-					const desiredFootY = job.y + 12;
+					const desiredFootY = job.y + 14;
 					const dx = desiredFootX - a.x;
 					const dy = desiredFootY - a.y;
 					const dist = Math.hypot(dx, dy);
 
-					if (dist > 14 && job.holdTime === 0) {
+					// Blot gently as they stride across wet paper AND vigorously once on target!
+					const handX = a.x + a.facing * 10;
+					const handY = a.y - 11;
+
+					if (dist > 18 && job.holdTime === 0) {
 						if (Math.abs(job.x - a.x) > 3) a.facing = job.x >= a.x ? 1 : -1;
 						const step = Math.min(dist, a.walkSpeed * dt);
 						a.x += (dx / dist) * step;
 						a.y += (dy / dist) * step;
 						a.isWalking = true;
-						a.isMopping = false;
+						a.isMopping = true;
 						a.stridePhase += dt * 17;
+						a.scrubPhase += dt * 22;
+						// Dry a continuous path behind their towel while trotting across soggy paper
+						if (job.lastMopX !== null && job.lastMopY !== null) {
+							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, handX, handY, Math.max(85, job.radius * 0.9));
+						}
+						job.lastMopX = handX;
+						job.lastMopY = handY;
 					} else {
-						// Blot and mop up the wet puddle & drip trails live right beneath their towel!
+						// Broad brisk blotting sweep to dry and flatten the wrinkled paper zone!
 						a.isWalking = false;
 						a.isMopping = true;
-						a.scrubPhase += dt * 30;
+						a.scrubPhase += dt * 32;
 						job.holdTime += dt;
-						const mx = job.x + Math.cos(a.scrubPhase) * Math.min(12, job.radius * 0.35);
-						const my = job.y + Math.sin(a.scrubPhase * 1.4) * Math.min(9, job.radius * 0.28);
+						const mx = job.x + Math.cos(a.scrubPhase) * Math.min(28, job.radius * 0.35);
+						const my = job.y + Math.sin(a.scrubPhase * 1.35) * Math.min(22, job.radius * 0.28);
 						if (job.lastMopX !== null && job.lastMopY !== null) {
-							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, mx, my, Math.max(26, job.radius * 0.85));
+							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, mx, my, Math.max(105, job.radius * 1.15));
 						}
-						this.waterEngine?.mopAt(mx, my, Math.max(28, job.radius * 0.95));
+						this.waterEngine?.mopAt(mx, my, Math.max(115, job.radius * 1.25));
 						job.lastMopX = mx;
 						job.lastMopY = my;
 						this.callbacks?.onMopTick?.();
-						if (job.holdTime >= 0.16) {
-							this.waterEngine?.mopAt(job.x, job.y, Math.max(32, job.radius * 1.15));
+						if (job.holdTime >= 0.24) {
+							// Final broad blotting press so edges of this cell dry & un-wrinkle cleanly
+							this.waterEngine?.mopAt(job.x, job.y, Math.max(135, job.radius * 1.45));
 							this.waterEngine?.removeWetSpot(job.spotId);
 							a.jobIndex++;
 						}

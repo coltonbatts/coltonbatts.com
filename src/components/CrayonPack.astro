@@ -43,7 +43,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 <!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
 <div class="wax-stage" data-wax-stage aria-hidden="true"></div>
 
-<!-- Miniature Draped-Linen Gallery Caretakers Overlay (0% idle CPU; hidden when settled) -->
+<!-- Whole-Sheet Wet-Paper Soak & 3D Cockle Wrinkle Overlays (multiply troughs + sunlit wrinkle sheen; 0% idle CPU) -->
+<canvas class="wax-water-shade" data-wax-water-shade hidden aria-hidden="true"></canvas>
+<canvas class="wax-water-sheen" data-wax-water-sheen hidden aria-hidden="true"></canvas>
+
+<!-- Miniature Articulated Gallery Helpers Overlay (0% idle CPU; hidden when settled) -->
 <canvas class="wax-caretakers-canvas" data-wax-caretakers hidden aria-hidden="true"></canvas>
 
 <!-- Dropped Crayon Floor Physics Layer (pointer-events: none except on individual floor crayons) -->
@@ -345,13 +349,38 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		pointer-events: none;
 	}
 
+	/* ── Whole-Sheet Wet-Paper Darkening & 3D Cockle Wrinkle Layers ───────── */
+	.wax-water-shade {
+		position: fixed;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 5;
+		pointer-events: none;
+		mix-blend-mode: multiply;
+	}
+
+	.wax-water-sheen {
+		position: fixed;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 5;
+		pointer-events: none;
+	}
+
+	.wax-water-shade[hidden],
+	.wax-water-sheen[hidden] {
+		display: none;
+	}
+
 	/* ── Dropped Crayon Viewport Floor Physics Layer ──────────────────────── */
 	.wax-caretakers-canvas {
 		position: fixed;
 		inset: 0;
 		width: 100%;
 		height: 100%;
-		z-index: 5;
+		z-index: 6;
 		pointer-events: none;
 	}
 
@@ -1097,6 +1126,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	const hanger = document.querySelector<HTMLElement>('[data-wax-hanger]');
 	const threadCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-thread]');
 	const nailHandle = document.querySelector<HTMLButtonElement>('[data-wax-nail]');
+	const waterShadeCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-water-shade]');
+	const waterSheenCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-water-sheen]');
 	const caretakersCanvas = document.querySelector<HTMLCanvasElement>('[data-wax-caretakers]');
 	const stage = document.querySelector<HTMLElement>('[data-wax-stage]');
 	const floorEl = document.querySelector<HTMLElement>('[data-wax-floor]');
@@ -1121,6 +1152,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		hanger &&
 		threadCanvas &&
 		nailHandle &&
+		waterShadeCanvas &&
+		waterSheenCanvas &&
 		caretakersCanvas &&
 		stage &&
 		floorEl &&
@@ -1503,7 +1536,15 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}
 		);
 
-		const waterEngine = new WaterSpillEngine(stage);
+		const waterEngine = new WaterSpillEngine(waterShadeCanvas, waterSheenCanvas, (wetness01) => {
+			if (wetness01 > 0.01) {
+				document.body.classList.add('is-paper-wet');
+				document.body.style.setProperty('--paper-wet', wetness01.toFixed(3));
+			} else {
+				document.body.classList.remove('is-paper-wet');
+				document.body.style.removeProperty('--paper-wet');
+			}
+		});
 
 		const caretakers = new GalleryCaretakers({
 			canvas: caretakersCanvas,
@@ -2035,40 +2076,23 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				return;
 			}
 
-			// Comedy of errors: clicking "Clean Page" literally pours water onto the alabaster monograph!
+			// Comedy of errors: clicking "Clean Page" splashes water across the whole sheet of paper,
+			// darkening the cotton rag and cockling it into damp 3D wrinkles!
 			const viewW = document.documentElement.clientWidth || window.innerWidth;
 			const viewTop = window.scrollY;
-			const viewBottom = viewTop + window.innerHeight;
-
-			// Bias splash toward an existing wax mark in view (bleeding its pigment!), or splash right onto the page
-			const visiblePaths = engine
-				.getStrokePaths()
-				.filter((p) => p.maxY >= viewTop + 60 && p.minY <= viewBottom - 60);
-
-			let splashX = viewW * (0.3 + Math.random() * 0.42);
-			let splashY = viewTop + window.innerHeight * (0.28 + Math.random() * 0.34);
-			let tintPigment: string | null = null;
-
-			if (visiblePaths.length > 0) {
-				const chosen = visiblePaths[Math.floor(Math.random() * visiblePaths.length)];
-				const midPt = chosen.points[Math.floor(chosen.points.length * 0.5)];
-				if (midPt) {
-					splashX = engine.getStageCenterX() + midPt.dx + (Math.random() - 0.5) * 32;
-					splashY = midPt.y + (Math.random() - 0.5) * 24;
-					tintPigment = chosen.pigment;
-				}
-			}
+			const splashClientX = viewW * (0.34 + Math.random() * 0.34);
+			const splashClientY = window.innerHeight * (0.28 + Math.random() * 0.3);
 
 			foley.playWaterPour();
-			waterEngine.pourAt(splashX, splashY, false, tintPigment);
-			engine.bleedNearPoint(splashX, splashY, 82);
+			waterEngine.splashWholeSheet(splashClientX, splashClientY, false);
+			engine.bleedNearPoint(splashClientX + window.scrollX, splashClientY + viewTop, 260);
 
 			if (!isMobile()) {
 				rope.impulse(-3.2, 2.5, -0.22);
 			}
 
-			// Tiny helpers rush out with towels ~1.7s later to mop up the wet disaster!
-			scheduleAutonomousCaretakers(1700);
+			// Tiny helpers rush out with blotting towels ~1.7s later to dry & flatten the wrinkled sheet!
+			scheduleAutonomousCaretakers(1750);
 		});
 
 		soundBtn.addEventListener('click', () => {
