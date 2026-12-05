@@ -67,6 +67,8 @@ interface FloorBody {
 	vacTumbleFreq: number;
 	vacSkimming: boolean;
 	restingFrames: number;
+	sleeping: boolean;
+	lastSoundAt: number;
 }
 
 interface DragInfo {
@@ -165,6 +167,7 @@ export class CrayonFloorPhysics {
 		if (this.bodies.size > 0) {
 			for (const b of this.bodies.values()) {
 				b.restingFrames = 0;
+				b.sleeping = false;
 				// Give resting crayons a gentle hop if floor rises beneath them
 				const floorY = this.getFloorY();
 				const lowest = this.getLowestY(b);
@@ -263,6 +266,8 @@ export class CrayonFloorPhysics {
 			vacTumbleFreq: 10,
 			vacSkimming: false,
 			restingFrames: 0,
+			sleeping: false,
+			lastSoundAt: 0,
 		};
 
 		this.bindBodyPointerEvents(body);
@@ -396,6 +401,7 @@ export class CrayonFloorPhysics {
 			}
 
 			body.state = 'vacuuming';
+			body.sleeping = false;
 			body.vacDelay = idx * 0.068;
 			body.vacTremble = 0.16;
 			body.vacTime = 0;
@@ -486,6 +492,7 @@ export class CrayonFloorPhysics {
 
 			body.state = 'dragging';
 			body.restingFrames = 0;
+			body.sleeping = false;
 			body.vx = 0;
 			body.vy = 0;
 			body.angVel = 0;
@@ -621,6 +628,8 @@ export class CrayonFloorPhysics {
 		// Release into gravity: gentle drop after calm drawing, playful toss if flicked briskly!
 		const velScale = info.isDrawing ? 0.52 : 0.85;
 		body.state = 'active';
+		body.sleeping = false;
+		body.restingFrames = 0;
 		body.vx = Math.max(-1650, Math.min(1650, info.vx * velScale));
 		body.vy = Math.max(-1400, Math.min(1200, info.vy * velScale));
 		body.angVel = Math.max(-10, Math.min(10, info.vx * 0.0055 + (Math.random() - 0.5) * 2.2));
@@ -645,6 +654,7 @@ export class CrayonFloorPhysics {
 				body.y -= lowest - floorY;
 			}
 			body.restingFrames = 0;
+			body.sleeping = false;
 			this.renderBody(body);
 		}
 		if (!this.reducedMotion) {
@@ -833,6 +843,11 @@ export class CrayonFloorPhysics {
 				continue;
 			}
 
+			// Sleeping crayons stay 100% motionless (0px jitter, 0 audio, 0% CPU)
+			if (b.sleeping) {
+				continue;
+			}
+
 			// Active gravity + air drag
 			b.vy += GRAVITY * dt;
 			const airFactor = Math.pow(AIR_DRAG, dt * 60);
@@ -854,51 +869,59 @@ export class CrayonFloorPhysics {
 			const cosA = Math.cos(b.angle);
 			const sinA = Math.sin(b.angle);
 
-			// Floor contact & realistic rod-tipping torque
+			// Floor contact & realistic rod-tipping torque (smoothly tapers lever arm to 0 when flat so rods never seesaw!)
 			const lowestY = b.y + halfL * Math.abs(cosA) + halfR;
 			if (lowestY >= floorY) {
 				b.y -= lowestY - floorY;
 
-				// Contact lever arm along X: positive = contact is to the right of center
+				const absCos = Math.abs(cosA);
+				const flatness = Math.abs(sinA);
+				// When flat on the floor, BOTH ends are supported -> zero single-tip seesaw lever arm
+				const leverScale = Math.min(1, Math.max(0, (absCos - 0.1) / 0.25));
 				const bottomHits = cosA >= 0;
-				const leverX = (bottomHits ? -1 : 1) * halfL * sinA;
+				const leverX = (bottomHits ? -1 : 1) * halfL * sinA * leverScale;
 				const contactVy = b.vy + b.angVel * leverX;
 
 				if (contactVy > 0) {
-					const restitution = contactVy > 110 ? FLOOR_RESTITUTION : 0;
+					const restitution = contactVy > 145 ? FLOOR_RESTITUTION : 0;
 					const invInertia = 1 / (halfL * halfL * 0.34);
 					const denom = 1 + leverX * leverX * invInertia;
 					const j = (-(1 + restitution) * contactVy) / denom;
 
 					b.vy += j;
-					b.angVel += j * leverX * invInertia;
-					if (contactVy > 115) {
-						this.onCrayonImpact?.(Math.min(1, (contactVy - 90) / 760));
+					if (leverScale > 0) {
+						b.angVel += j * leverX * invInertia;
+					}
+					if (contactVy > 185 && Math.abs(b.vy) > 55) {
+						this.emitCrayonImpact(b, Math.min(1, (contactVy - 145) / 720));
+					}
+					if (restitution === 0 && Math.abs(b.vy) < 42) {
+						b.vy = 0;
 					}
 				} else if (b.vy > 0) {
 					b.vy = 0;
 				}
 
-				// Gravity torque naturally tips vertical/leaning crayons flat onto their side (+/- PI/2)
-				const flatness = Math.abs(sinA);
-				if (flatness < 0.992) {
-					// Torque pushes cos(angle) -> 0
+				// Gravity torque naturally tips leaning crayons flat onto their side (+/- PI/2)
+				if (flatness < 0.985) {
 					let tipDir = Math.sin(2 * b.angle);
-					if (Math.abs(tipDir) < 0.08 && Math.abs(cosA) > 0.5) {
-						// Break dead-vertical symmetry subtly
+					if (Math.abs(tipDir) < 0.08 && absCos > 0.5) {
 						tipDir = b.vx >= 0 ? 0.35 : -0.35;
 					}
 					b.angVel += tipDir * 16.5 * dt;
-					// Tangential friction on tip contact
-					b.vx *= Math.pow(0.88, dt * 60);
+					b.vx *= Math.pow(0.86, dt * 60);
 				} else {
-					// Lying flat on its cylindrical body — gentle wax rolling friction!
-					b.angVel *= Math.pow(0.76, dt * 60);
-					// Snap tiny remaining tilt toward flat horizontal
+					// Lying flat on its cylindrical body — smooth wax rolling friction straight to dead stop
+					b.vy = Math.min(0, b.vy);
+					b.angVel *= Math.pow(0.68, dt * 60);
 					const nearestFlat = b.angle >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-					b.angle += (nearestFlat - b.angle) * Math.min(1, dt * 14);
-					b.vx *= Math.pow(0.955, dt * 60);
-					if (Math.abs(b.vx) < 4) b.vx = 0;
+					b.angle += (nearestFlat - b.angle) * Math.min(1, dt * 18);
+					if (Math.abs(nearestFlat - b.angle) < 0.012 && Math.abs(b.angVel) < 0.15) {
+						b.angle = nearestFlat;
+						b.angVel = 0;
+					}
+					b.vx *= Math.pow(0.92, dt * 60);
+					if (Math.abs(b.vx) < 8) b.vx = 0;
 				}
 			}
 
@@ -909,25 +932,39 @@ export class CrayonFloorPhysics {
 				if (b.vy < 0) b.vy *= -0.35;
 			}
 
-			// Left & right viewport walls (strictly zero horizontal overflow!)
+			// Left & right viewport walls (strictly zero horizontal overflow; dead-zone stops corner jitter!)
 			const halfSpanX = halfL * Math.abs(sinA) + halfR;
 			if (b.x - halfSpanX < WALL_PADDING) {
 				b.x = halfSpanX + WALL_PADDING;
 				if (b.vx < 0) {
-					if (Math.abs(b.vx) > 130) {
-						this.onCrayonImpact?.(Math.min(0.85, Math.abs(b.vx) / 820));
+					const impactSpeed = Math.abs(b.vx);
+					if (impactSpeed > 180) {
+						this.emitCrayonImpact(b, Math.min(0.85, impactSpeed / 820));
 					}
-					b.vx = -b.vx * WALL_RESTITUTION;
-					b.angVel += (Math.random() - 0.5) * 3.0;
+					if (impactSpeed > 48) {
+						b.vx = -b.vx * WALL_RESTITUTION;
+						if (impactSpeed > 110) {
+							b.angVel += (Math.random() - 0.5) * Math.min(2.2, impactSpeed * 0.008);
+						}
+					} else {
+						b.vx = 0;
+					}
 				}
 			} else if (b.x + halfSpanX > viewW - WALL_PADDING) {
 				b.x = viewW - WALL_PADDING - halfSpanX;
 				if (b.vx > 0) {
-					if (Math.abs(b.vx) > 130) {
-						this.onCrayonImpact?.(Math.min(0.85, Math.abs(b.vx) / 820));
+					const impactSpeed = Math.abs(b.vx);
+					if (impactSpeed > 180) {
+						this.emitCrayonImpact(b, Math.min(0.85, impactSpeed / 820));
 					}
-					b.vx = -b.vx * WALL_RESTITUTION;
-					b.angVel += (Math.random() - 0.5) * 3.0;
+					if (impactSpeed > 48) {
+						b.vx = -b.vx * WALL_RESTITUTION;
+						if (impactSpeed > 110) {
+							b.angVel += (Math.random() - 0.5) * Math.min(2.2, impactSpeed * 0.008);
+						}
+					} else {
+						b.vx = 0;
+					}
 				}
 			}
 
@@ -936,33 +973,59 @@ export class CrayonFloorPhysics {
 			else if (b.angle < -Math.PI) b.angle += Math.PI * 2;
 		}
 
-		// 2. Gentle crayon-to-crayon collisions (playful bumps & clatter!)
+		// 2. Gentle crayon-to-crayon collisions (playful bumps without corner pinching!)
 		const activeBodies = Array.from(this.bodies.values()).filter((b) => b.state === 'active');
+		const usableWidth = Math.max(120, viewW - WALL_PADDING * 2);
 		for (let i = 0; i < activeBodies.length; i++) {
 			for (let j = i + 1; j < activeBodies.length; j++) {
-				this.resolveCrayonPair(activeBodies[i], activeBodies[j]);
+				this.resolveCrayonPair(activeBodies[i], activeBodies[j], viewW, usableWidth, floorY, activeBodies.length);
+			}
+		}
+
+		// Re-clamp horizontal & floor bounds after pair separation so crayons never oscillate across walls
+		for (const b of activeBodies) {
+			if (b.sleeping) continue;
+			const halfL = b.length * 0.5;
+			const halfR = b.width * 0.5;
+			const halfSpanX = halfL * Math.abs(Math.sin(b.angle)) + halfR;
+			const minX = halfSpanX + WALL_PADDING;
+			const maxX = viewW - WALL_PADDING - halfSpanX;
+			if (b.x < minX) {
+				b.x = minX;
+				if (b.vx < 0) b.vx = 0;
+			} else if (b.x > maxX) {
+				b.x = maxX;
+				if (b.vx > 0) b.vx = 0;
+			}
+			const lowestY = this.getLowestY(b);
+			if (lowestY > floorY) {
+				b.y -= lowestY - floorY;
+				if (b.vy > 0) b.vy = 0;
 			}
 		}
 
 		// 3. Render updated transforms & check sleep state
 		for (const b of this.bodies.values()) {
-			if (b.state !== 'active') continue;
+			if (b.state !== 'active' || b.sleeping) continue;
 			const speed = Math.hypot(b.vx, b.vy);
-			const isOnFloor = this.getLowestY(b) >= floorY - 1.5;
-			const isFlat = Math.abs(Math.cos(b.angle)) < 0.08;
-			if (isOnFloor && isFlat && speed < 6 && Math.abs(b.angVel) < 0.08) {
+			const isOnFloor = this.getLowestY(b) >= floorY - 2.0;
+			const isFlat = Math.abs(Math.cos(b.angle)) < 0.06;
+			if (isOnFloor && isFlat && speed < 14 && Math.abs(b.angVel) < 0.16) {
 				b.restingFrames++;
-				if (b.restingFrames > 10) {
+				if (b.restingFrames >= 8) {
 					b.vx = 0;
 					b.vy = 0;
 					b.angVel = 0;
-				} else {
-					anyMoving = true;
+					b.angle = b.angle >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+					b.y = floorY - b.width * 0.5;
+					b.sleeping = true;
+					this.renderBody(b);
+					continue;
 				}
 			} else {
 				b.restingFrames = 0;
-				anyMoving = true;
 			}
+			anyMoving = true;
 			this.renderBody(b);
 		}
 
@@ -981,28 +1044,78 @@ export class CrayonFloorPhysics {
 		return anyMoving;
 	}
 
-	private resolveCrayonPair(a: FloorBody, b: FloorBody): void {
+	private emitCrayonImpact(body: FloorBody, intensity: number): void {
+		const now = performance.now();
+		if (now - body.lastSoundAt < 120) return;
+		body.lastSoundAt = now;
+		this.onCrayonImpact?.(intensity);
+	}
+
+	private resolveCrayonPair(
+		a: FloorBody,
+		b: FloorBody,
+		viewW: number,
+		usableWidth: number,
+		floorY: number,
+		activeCount: number
+	): void {
+		if (a.sleeping && b.sleeping) return;
+
 		// Quick broadphase AABB check
 		const maxDist = (a.length + b.length) * 0.54;
 		if (Math.abs(a.x - b.x) > maxDist || Math.abs(a.y - b.y) > maxDist) return;
 
-		// If both crayons are lying nearly flat at the same floor level, roll them neatly apart along X
-		const bothFlat = Math.abs(Math.cos(a.angle)) < 0.25 && Math.abs(Math.cos(b.angle)) < 0.25;
-		const sameRow = Math.abs(a.y - b.y) < a.width * 0.85;
-		const minFlatX = (a.length + b.length) * 0.48;
-		if (bothFlat && sameRow && Math.abs(a.x - b.x) < minFlatX) {
-			const dir = a.x <= b.x ? -1 : 1;
+		const aNearFloor = this.getLowestY(a) >= floorY - a.width * 1.1;
+		const bNearFloor = this.getLowestY(b) >= floorY - b.width * 1.1;
+		const bothNearFlat = Math.abs(Math.cos(a.angle)) < 0.42 && Math.abs(Math.cos(b.angle)) < 0.42;
+
+		// When two crayons share the floor strip, separate gently along X within exact available span
+		// and NEVER fall through to the 5-circle capsule solver (which launches crowded piles upward!)
+		if (aNearFloor && bNearFloor && bothNearFlat) {
+			const idealSpacing = (a.length + b.length) * 0.46;
+			const spanAvailable = Math.max(24, usableWidth - (a.length + a.width) - 10);
+			const maxFitSpacing = activeCount > 1 ? spanAvailable / (activeCount - 1) : idealSpacing;
+			const minFlatX = Math.max(14, Math.min(idealSpacing, maxFitSpacing));
+
 			const overlapX = minFlatX - Math.abs(a.x - b.x);
-			const push = Math.min(overlapX * 0.42, 16);
-			a.x += dir * push;
-			b.x -= dir * push;
-			const nudge = Math.min(110, 34 + overlapX * 1.15);
-			a.vx += dir * nudge * 0.25;
-			b.vx -= dir * nudge * 0.25;
-			a.restingFrames = 0;
-			b.restingFrames = 0;
+			if (overlapX < 2.0) return;
+
+			const dir = a.x <= b.x ? -1 : 1;
+			const aHalf = a.length * 0.5 + a.width * 0.5;
+			const bHalf = b.length * 0.5 + b.width * 0.5;
+			const aPinned =
+				a.sleeping ||
+				(dir < 0 && a.x - aHalf <= WALL_PADDING + 3) ||
+				(dir > 0 && a.x + aHalf >= viewW - WALL_PADDING - 3);
+			const bPinned =
+				b.sleeping ||
+				(dir > 0 && b.x - bHalf <= WALL_PADDING + 3) ||
+				(dir < 0 && b.x + bHalf >= viewW - WALL_PADDING - 3);
+
+			if (aPinned && bPinned) return;
+
+			const push = Math.min(overlapX * 0.3, 8);
+			if (aPinned) {
+				b.x -= dir * push * 1.4;
+			} else if (bPinned) {
+				a.x += dir * push * 1.4;
+			} else {
+				a.x += dir * push;
+				b.x -= dir * push;
+			}
+
+			// Gentle roll only for substantial overlaps while crayons are actively sliding
+			if (overlapX > 12 && (Math.abs(a.vx) > 18 || Math.abs(b.vx) > 18)) {
+				const roll = Math.min(28, (overlapX - 10) * 0.45);
+				if (!aPinned) a.vx = a.vx * 0.75 + dir * roll;
+				if (!bPinned) b.vx = b.vx * 0.75 - dir * roll;
+			}
 			return;
 		}
+
+		// When the floor is crowded with many flat crayons, skip explosive capsule pops near the floor
+		const crowdedFloor = activeCount * a.length > usableWidth * 0.95;
+		if (crowdedFloor && aNearFloor && bNearFloor) return;
 
 		// 5-circle capsule approximation for crisp mid-air & angled clatter collisions
 		const offsets = [-0.42, -0.21, 0, 0.21, 0.42];
@@ -1027,30 +1140,43 @@ export class CrayonFloorPhysics {
 				if (distSq >= minDistSq || distSq < 0.001) continue;
 
 				const dist = Math.sqrt(distSq);
-				const overlap = (minDist - dist) * 0.55;
+				const overlap = (minDist - dist) * 0.45;
 				const nx = dx / dist;
 				const ny = dy / dist;
 
-				a.x -= nx * overlap;
-				b.x += nx * overlap;
-				a.y -= ny * overlap * 0.72;
-				b.y += ny * overlap * 0.72;
+				if (!a.sleeping) {
+					a.x -= nx * overlap;
+					a.y -= ny * overlap * 0.4;
+				}
+				if (!b.sleeping) {
+					b.x += nx * overlap;
+					b.y += ny * overlap * 0.4;
+				}
 
 				const rvx = b.vx - a.vx;
 				const rvy = b.vy - a.vy;
 				const relNormal = rvx * nx + rvy * ny;
-				if (relNormal < 0) {
-					const impulse = -(1 + 0.42) * relNormal * 0.5;
-					a.vx -= impulse * nx;
-					a.vy -= impulse * ny * 0.6;
-					b.vx += impulse * nx;
-					b.vy += impulse * ny * 0.6;
-					a.angVel -= impulse * 0.006 * (oa >= 0 ? 1 : -1);
-					b.angVel += impulse * 0.006 * (ob >= 0 ? 1 : -1);
-					a.restingFrames = 0;
-					b.restingFrames = 0;
-					if (Math.abs(relNormal) > 85) {
-						this.onCrayonImpact?.(Math.min(0.8, Math.abs(relNormal) / 560));
+				if (relNormal < -28) {
+					const restitution = Math.abs(relNormal) > 105 ? 0.34 : 0;
+					const impulse = -(1 + restitution) * relNormal * 0.46;
+					if (Math.abs(relNormal) > 110) {
+						a.sleeping = false;
+						b.sleeping = false;
+					}
+					if (!a.sleeping) {
+						a.vx -= impulse * nx;
+						a.vy -= impulse * ny * 0.45;
+						a.angVel -= impulse * 0.004 * (oa >= 0 ? 1 : -1);
+						a.restingFrames = 0;
+					}
+					if (!b.sleeping) {
+						b.vx += impulse * nx;
+						b.vy += impulse * ny * 0.45;
+						b.angVel += impulse * 0.004 * (ob >= 0 ? 1 : -1);
+						b.restingFrames = 0;
+					}
+					if (Math.abs(relNormal) > 155) {
+						this.emitCrayonImpact(a, Math.min(0.8, Math.abs(relNormal) / 560));
 					}
 				}
 				return;
