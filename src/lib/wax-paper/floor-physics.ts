@@ -25,10 +25,11 @@ export interface CrayonFloorOptions {
 	isOverTray?: (clientX: number, clientY: number) => boolean;
 	onDroppedChange: (droppedIds: ReadonlySet<string>) => void;
 	onPickUp: (stickId: string) => void;
-	onReturnToBox?: (stickId: string) => void;
+	onReturnToBox?: (stickId: string, arrival?: { vx: number; vy: number }) => void;
+	onVacuumStateChange?: (active: boolean) => void;
 	onHoldChange?: (stickId: string | null) => void;
-	onDrawStart?: (stickId: string, pageX: number, pageY: number) => void;
-	onDrawMove?: (stickId: string, pageX: number, pageY: number) => void;
+	onDrawStart?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
+	onDrawMove?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
 	onDrawEnd?: (stickId: string) => void;
 }
 
@@ -45,7 +46,7 @@ interface FloorBody {
 	angVel: number;
 	width: number;
 	length: number;
-	state: 'active' | 'dragging' | 'gathering';
+	state: 'active' | 'dragging' | 'gathering' | 'vacuuming';
 	gatherStartX: number;
 	gatherStartY: number;
 	gatherStartAngle: number;
@@ -53,6 +54,16 @@ interface FloorBody {
 	gatherEndY: number;
 	gatherProgress: number;
 	gatherDelay: number;
+	vacDelay: number;
+	vacTremble: number;
+	vacTime: number;
+	vacSwirlSign: number;
+	vacBaseX: number;
+	vacBaseY: number;
+	vacBaseAngle: number;
+	vacTumblePhase: number;
+	vacTumbleFreq: number;
+	vacSkimming: boolean;
 	restingFrames: number;
 }
 
@@ -95,7 +106,8 @@ export class CrayonFloorPhysics {
 	private readonly isOverTray?: (clientX: number, clientY: number) => boolean;
 	private readonly onDroppedChange: (droppedIds: ReadonlySet<string>) => void;
 	private readonly onPickUp: (stickId: string) => void;
-	private readonly onReturnToBox?: (stickId: string) => void;
+	private readonly onReturnToBox?: (stickId: string, arrival?: { vx: number; vy: number }) => void;
+	private readonly onVacuumStateChange?: (active: boolean) => void;
 	private readonly onHoldChange?: (stickId: string | null) => void;
 	private readonly onDrawStart?: (stickId: string, pageX: number, pageY: number) => void;
 	private readonly onDrawMove?: (stickId: string, pageX: number, pageY: number) => void;
@@ -108,6 +120,7 @@ export class CrayonFloorPhysics {
 	private rafId: number | null = null;
 	private lastTs = 0;
 	private idleFrames = 0;
+	private vacuumActive = false;
 
 	constructor(options: CrayonFloorOptions) {
 		this.container = options.container;
@@ -118,6 +131,7 @@ export class CrayonFloorPhysics {
 		this.onDroppedChange = options.onDroppedChange;
 		this.onPickUp = options.onPickUp;
 		this.onReturnToBox = options.onReturnToBox;
+		this.onVacuumStateChange = options.onVacuumStateChange;
 		this.onHoldChange = options.onHoldChange;
 		this.onDrawStart = options.onDrawStart;
 		this.onDrawMove = options.onDrawMove;
@@ -232,6 +246,16 @@ export class CrayonFloorPhysics {
 			gatherEndY: 0,
 			gatherProgress: 0,
 			gatherDelay: 0,
+			vacDelay: 0,
+			vacTremble: 0,
+			vacTime: 0,
+			vacSwirlSign: 1,
+			vacBaseX: 0,
+			vacBaseY: 0,
+			vacBaseAngle: 0,
+			vacTumblePhase: 0,
+			vacTumbleFreq: 10,
+			vacSkimming: false,
 			restingFrames: 0,
 		};
 
@@ -327,7 +351,11 @@ export class CrayonFloorPhysics {
 		this.notifyChange();
 	}
 
-	/** Smoothly fly all dropped crayons in playful parabolic arcs back into the crayon box */
+	/**
+	 * Joyfully vacuum all dropped crayons off the floor back into the box:
+	 * nearest crayons shiver and lift first, then swirl along an accelerating
+	 * suction vortex straight into their moving box slots with catch recoil.
+	 */
 	public gatherAll(): void {
 		if (this.bodies.size === 0) return;
 
@@ -337,25 +365,55 @@ export class CrayonFloorPhysics {
 				this.removeCrayon(id);
 				this.onReturnToBox?.(id);
 			}
+			this.setVacuumActive(false);
 			return;
 		}
 
-		let idx = 0;
-		for (const body of this.bodies.values()) {
-			if (body.state === 'gathering') continue;
-			const target = this.getReturnTarget(body.id);
-			body.state = 'gathering';
-			body.gatherStartX = body.x;
-			body.gatherStartY = body.y;
-			body.gatherStartAngle = body.angle;
-			body.gatherEndX = target.x;
-			body.gatherEndY = target.y;
-			body.gatherProgress = 0;
-			body.gatherDelay = idx * 0.045;
+		// Sort crayons by distance to their box target so nearest ones get caught first in a cascading wave
+		const list = Array.from(this.bodies.values())
+			.filter((b) => b.state !== 'gathering' && b.state !== 'vacuuming')
+			.map((b) => {
+				const t = this.getReturnTarget(b.id);
+				return { body: b, dist: Math.hypot(t.x - b.x, t.y - b.y) };
+			})
+			.sort((a, b) => a.dist - b.dist);
+
+		if (list.length === 0) return;
+
+		this.setVacuumActive(true);
+		list.forEach(({ body }, idx) => {
+			if (this.drag?.body === body) {
+				if (this.drag.isDrawing) this.onDrawEnd?.(body.id);
+				this.drag = null;
+				body.el.classList.remove('is-grabbed', 'is-drawing-hand');
+				this.onHoldChange?.(null);
+			}
+
+			body.state = 'vacuuming';
+			body.vacDelay = idx * 0.068;
+			body.vacTremble = 0.16;
+			body.vacTime = 0;
+			body.vacSwirlSign = idx % 2 === 0 ? 1 : -1;
+			body.vacBaseX = body.x;
+			body.vacBaseY = body.y;
+			body.vacBaseAngle = body.angle;
+			body.vacTumblePhase = Math.random() * Math.PI * 2;
+			body.vacTumbleFreq = 9.5 + Math.random() * 4.5;
+			body.vacSkimming = false;
+			body.vx = (Math.random() - 0.5) * 65;
+			body.vy = -70 - Math.random() * 55;
+			body.angVel = 0;
 			body.el.style.pointerEvents = 'none';
-			idx++;
-		}
+			body.el.classList.add('is-vacuumed');
+		});
+
 		this.wake();
+	}
+
+	private setVacuumActive(active: boolean): void {
+		if (this.vacuumActive === active) return;
+		this.vacuumActive = active;
+		this.onVacuumStateChange?.(active);
 	}
 
 	public destroy(): void {
@@ -398,7 +456,7 @@ export class CrayonFloorPhysics {
 		const el = body.el;
 
 		el.addEventListener('pointerdown', (e) => {
-			if (body.state === 'gathering') return;
+			if (body.state === 'gathering' || body.state === 'vacuuming') return;
 			if (e.button !== 0 && e.pointerType === 'mouse') return;
 			e.stopPropagation();
 			e.preventDefault();
@@ -618,7 +676,7 @@ export class CrayonFloorPhysics {
 		const floorY = this.getFloorY();
 		const viewW = window.innerWidth;
 		let anyMoving = false;
-		const completedGathers: string[] = [];
+		const completedReturns: Array<{ id: string; vx: number; vy: number }> = [];
 
 		// 1. Integrate individual crayon bodies
 		for (const b of this.bodies.values()) {
@@ -633,25 +691,130 @@ export class CrayonFloorPhysics {
 				continue;
 			}
 
+			if (b.state === 'vacuuming') {
+				anyMoving = true;
+				if (b.vacDelay > 0) {
+					b.vacDelay = Math.max(0, b.vacDelay - dt);
+					// Subtle pre-suction anticipation hum on floor
+					const hum = Math.sin(performance.now() * 0.055 + b.vacBaseX) * 0.8;
+					b.x = b.vacBaseX + hum;
+					this.renderBody(b);
+					continue;
+				}
+
+				const target = this.getReturnTarget(b.id);
+
+				// Phase 1: Shiver, lift off the floor, and point nose toward the box mouth
+				if (b.vacTremble > 0) {
+					b.vacTremble = Math.max(0, b.vacTremble - dt);
+					const p = 1 - b.vacTremble / 0.16;
+					const shake = (1 - p * 0.3) * 3.2;
+					const tNow = performance.now();
+					b.x = b.vacBaseX + Math.sin(tNow * 0.095 + b.vacSwirlSign) * shake;
+					b.y = b.vacBaseY - p * 18 + Math.cos(tNow * 0.11) * shake * 0.5;
+					const aimAngle = Math.atan2(target.x - b.x, -(target.y - b.y));
+					b.angle = this.easeAngleShortest(b.angle, aimAngle, Math.min(1, dt * 10));
+					this.renderBody(b);
+					continue;
+				}
+
+				// Phase 2: 3D-tumbling inverse-square suction vortex that hilariously skims wax marks on the way up!
+				b.vacTime += dt;
+				b.vacTumblePhase += b.vacTumbleFreq * dt;
+
+				const dx = target.x - b.x;
+				const dy = target.y - b.y;
+				const dist = Math.hypot(dx, dy) || 0.001;
+				const dirX = dx / dist;
+				const dirY = dy / dist;
+
+				// Accelerating radial suction + playful swirling curl that funnels cleanly near the mouth
+				const radialAccel = 2500 + b.vacTime * 7200 + 260000 / (dist + 95);
+				const swirlWeight = Math.min(1, Math.max(0, (dist - 75) / 260)) * Math.max(0, 1 - b.vacTime * 1.1);
+				const swirlAccel = swirlWeight * 2250 * b.vacSwirlSign;
+				const perpX = -dirY;
+				const perpY = dirX;
+
+				b.vx += (dirX * radialAccel + perpX * swirlAccel) * dt;
+				b.vy += (dirY * radialAccel + perpY * swirlAccel) * dt;
+
+				// Velocity steering damp keeps trajectory crisp & prevents orbiting
+				const steerDamp = Math.pow(0.885, dt * 60);
+				b.vx *= steerDamp;
+				b.vy *= steerDamp;
+
+				b.x += b.vx * dt;
+				b.y += b.vy * dt;
+
+				// Align nose-first along flight path, then straighten upright into cardboard pocket
+				const speed = Math.hypot(b.vx, b.vy);
+				const flightAngle = speed > 40 ? Math.atan2(b.vx, -b.vy) : 0;
+				const slotBlend = Math.max(0, Math.min(1, 1 - dist / 145));
+				const desiredAngle = this.easeAngleShortest(flightAngle, 0, slotBlend);
+				b.angle = this.easeAngleShortest(b.angle, desiredAngle, Math.min(1, dt * 19));
+
+				// Simulated 3D perspective tumble + intermittent Z-depth bounce off the paper surface
+				const tumbleAmp = Math.min(1, Math.max(0, (dist - 55) / 150));
+				const liftZ = 0.5 + 0.5 * Math.sin(b.vacTumblePhase * 1.15 - 0.55); // 0 = grazing paper, 1 = lifted in air
+				const rotXDeg = Math.sin(b.vacTumblePhase) * 48 * tumbleAmp;
+				const rotYDeg = Math.cos(b.vacTumblePhase * 0.78) * 42 * tumbleAmp;
+				const depthScale = 1 + liftZ * 0.16 * tumbleAmp;
+
+				// When the tumbling wax tip grazes close to the paper, scrape cheeky dry-skip wax streaks!
+				const tipDist = b.length * 0.46;
+				const tipClientX = b.x + Math.sin(b.angle) * tipDist;
+				const tipClientY = b.y - Math.cos(b.angle) * tipDist;
+				const overTray = this.isOverTray?.(tipClientX, tipClientY) ?? false;
+				const shouldSkim = dist > 76 && !overTray && liftZ < 0.54;
+
+				if (shouldSkim) {
+					const skimPressure = 0.34 + (0.54 - liftZ) * 0.58;
+					const pageX = tipClientX + window.scrollX;
+					const pageY = tipClientY + window.scrollY;
+					if (!b.vacSkimming) {
+						b.vacSkimming = true;
+						this.onDrawStart?.(b.id, pageX, pageY, skimPressure);
+					} else {
+						this.onDrawMove?.(b.id, pageX, pageY, skimPressure);
+					}
+				} else if (b.vacSkimming) {
+					b.vacSkimming = false;
+					this.onDrawEnd?.(b.id);
+				}
+
+				const tuckFade = dist < 54 ? Math.max(0.12, dist / 54) : 1;
+				const tuckScale = (dist < 68 ? 0.8 + 0.2 * (dist / 68) : 1) * depthScale;
+				this.renderBody(b, tuckFade, tuckScale, rotXDeg, rotYDeg);
+
+				const nextDist = Math.hypot(target.x - b.x, target.y - b.y);
+				if (nextDist < 28 || b.vacTime > 1.35) {
+					if (b.vacSkimming) {
+						b.vacSkimming = false;
+						this.onDrawEnd?.(b.id);
+					}
+					completedReturns.push({ id: b.id, vx: b.vx, vy: b.vy });
+				}
+				continue;
+			}
+
 			if (b.state === 'gathering') {
 				anyMoving = true;
 				if (b.gatherDelay > 0) {
 					b.gatherDelay = Math.max(0, b.gatherDelay - dt);
 					continue;
 				}
-				b.gatherProgress = Math.min(1, b.gatherProgress + dt * 2.65);
+				b.gatherProgress = Math.min(1, b.gatherProgress + dt * 2.8);
 				const t = b.gatherProgress;
-				// Smooth cubic ease-in-out with graceful upward arc
 				const ease = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-				const arcHeight = Math.min(140, Math.max(48, Math.hypot(b.gatherEndX - b.gatherStartX, b.gatherEndY - b.gatherStartY) * 0.24));
+				const arcHeight = Math.min(120, Math.max(40, Math.hypot(b.gatherEndX - b.gatherStartX, b.gatherEndY - b.gatherStartY) * 0.22));
 
 				b.x = b.gatherStartX + (b.gatherEndX - b.gatherStartX) * ease;
 				b.y = b.gatherStartY + (b.gatherEndY - b.gatherStartY) * ease - Math.sin(ease * Math.PI) * arcHeight;
-				b.angle = b.gatherStartAngle * (1 - ease);
+				b.angle = this.easeAngleShortest(b.gatherStartAngle, 0, ease);
 
 				this.renderBody(b, 1 - Math.max(0, (t - 0.72) / 0.28));
 				if (t >= 1) {
-					completedGathers.push(b.id);
+					completedReturns.push({ id: b.id, vx: 0, vy: -320 });
 				}
 				continue;
 			}
@@ -775,11 +938,15 @@ export class CrayonFloorPhysics {
 			this.renderBody(b);
 		}
 
-		// 4. Clean up finished gather animations
-		if (completedGathers.length > 0) {
-			for (const id of completedGathers) {
-				this.removeCrayon(id);
-				this.onReturnToBox?.(id);
+		// 4. Clean up finished vacuum / gather arrivals with catch recoil
+		if (completedReturns.length > 0) {
+			for (const ret of completedReturns) {
+				this.removeCrayon(ret.id);
+				this.onReturnToBox?.(ret.id, { vx: ret.vx, vy: ret.vy });
+			}
+			const stillVacuuming = Array.from(this.bodies.values()).some((b) => b.state === 'vacuuming');
+			if (!stillVacuuming) {
+				this.setVacuumActive(false);
 			}
 		}
 
@@ -860,12 +1027,15 @@ export class CrayonFloorPhysics {
 		}
 	}
 
-	private renderBody(b: FloorBody, opacity = 1): void {
+	private renderBody(b: FloorBody, opacity = 1, scale = 1, rotXDeg = 0, rotYDeg = 0): void {
 		const halfW = b.width * 0.5;
 		const halfL = b.length * 0.5;
 		const deg = (b.angle * 180) / Math.PI;
+		const has3D = Math.abs(rotXDeg) > 0.5 || Math.abs(rotYDeg) > 0.5;
+		const perspPart = has3D ? ` perspective(540px) rotateX(${rotXDeg.toFixed(1)}deg) rotateY(${rotYDeg.toFixed(1)}deg)` : '';
+		const scalePart = Math.abs(scale - 1) > 0.005 ? ` scale(${scale.toFixed(3)})` : '';
 
-		b.el.style.transform = `translate3d(${(b.x - halfW).toFixed(1)}px, ${(b.y - halfL).toFixed(1)}px, 0px) rotate(${deg.toFixed(2)}deg)`;
+		b.el.style.transform = `translate3d(${(b.x - halfW).toFixed(1)}px, ${(b.y - halfL).toFixed(1)}px, 0px)${perspPart} rotate(${deg.toFixed(2)}deg)${scalePart}`;
 		b.el.style.opacity = opacity < 0.99 ? opacity.toFixed(2) : '';
 
 		// Dynamic height-aware floor shadow directly under the crayon

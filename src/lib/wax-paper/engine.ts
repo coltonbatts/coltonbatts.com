@@ -205,12 +205,20 @@ export interface WaxEngineState {
 	activeStickId: string | null;
 }
 
+interface ActiveExternalStroke {
+	stroke: WaxStroke;
+	rng: () => number;
+	lastPoint: { x: number; y: number; time: number; weight: number };
+	lastMid: { x: number; y: number };
+}
+
 export class WaxPaperEngine {
 	private readonly stage: HTMLElement;
 	private readonly onStateChange: (state: WaxEngineState) => void;
 	private readonly sticksById = new Map<string, WaxStick>();
 	private readonly rgbById = new Map<string, RGB>();
 	private readonly tiles = new Map<number, { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }>();
+	private readonly externalStrokes = new Map<string, ActiveExternalStroke>();
 
 	private tooth: Float32Array | null = null;
 	private strokes: WaxStroke[] = [];
@@ -218,7 +226,6 @@ export class WaxPaperEngine {
 	private currentStroke: WaxStroke | null = null;
 	private currentRng: (() => number) | null = null;
 	private activePointerId: number | null = null;
-	private externalStrokeActive = false;
 	private lastPoint: { x: number; y: number; time: number; weight: number } | null = null;
 	private lastMid: { x: number; y: number } | null = null;
 	private stageWidth = 0;
@@ -255,25 +262,25 @@ export class WaxPaperEngine {
 		return this.strokes.length;
 	}
 
-	public isExternalStrokeActive(): boolean {
-		return this.externalStrokeActive;
+	public isExternalStrokeActive(channelId?: string): boolean {
+		return channelId ? this.externalStrokes.has(channelId) : this.externalStrokes.size > 0;
 	}
 
 	/**
-	 * Start a programmatic wax stroke driven directly by a held physical crayon
-	 * (pulled from the box or picked up off the viewport floor).
+	 * Start a programmatic wax stroke driven directly by a held or vacuum-tumbling
+	 * physical crayon. Supports multiple concurrent crayons via unique channelId.
 	 */
 	public beginExternalStroke(stickId: string, pageX: number, pageY: number, pressure = 0.88): void {
 		const stick = this.sticksById.get(stickId);
 		if (!stick) return;
-		if (this.externalStrokeActive) {
-			this.endExternalStroke();
+		if (this.externalStrokes.has(stickId)) {
+			this.endExternalStroke(stickId);
 		}
 
 		this.syncStageDimensions();
 		const cx = this.getCenterX();
-		const weight = Math.min(1, Math.max(0.45, pressure));
-		const seed = ((Date.now() ^ Math.floor(pageX * 73) ^ Math.floor(pageY * 151)) >>> 0) || 1;
+		const weight = Math.min(1, Math.max(0.32, pressure));
+		const seed = ((Date.now() ^ Math.floor(pageX * 73) ^ Math.floor(pageY * 151) ^ (this.strokes.length * 31)) >>> 0) || 1;
 
 		const stroke: WaxStroke = {
 			stickId,
@@ -283,87 +290,91 @@ export class WaxPaperEngine {
 			maxY: pageY,
 		};
 
-		this.externalStrokeActive = true;
-		this.currentStroke = stroke;
-		this.currentRng = mulberry32(seed);
-		this.lastPoint = { x: pageX, y: pageY, time: performance.now(), weight };
-		this.lastMid = { x: pageX, y: pageY };
-
-		this.stampNib(pageX, pageY, 0, weight, stick, this.currentRng);
+		const rng = mulberry32(seed);
+		const channel: ActiveExternalStroke = {
+			stroke,
+			rng,
+			lastPoint: { x: pageX, y: pageY, time: performance.now(), weight },
+			lastMid: { x: pageX, y: pageY },
+		};
+		this.externalStrokes.set(stickId, channel);
+		this.stampNib(pageX, pageY, 0, weight, stick, rng);
 	}
 
 	/** Continue an active physical-crayon stroke at document coordinates (pageX, pageY) */
-	public moveExternalStroke(pageX: number, pageY: number, pressure?: number): void {
-		if (!this.externalStrokeActive || !this.currentStroke || !this.lastPoint || !this.lastMid || !this.currentRng) {
-			return;
-		}
-		const stick = this.sticksById.get(this.currentStroke.stickId);
+	public moveExternalStroke(stickId: string, pageX: number, pageY: number, pressure?: number): void {
+		const channel = this.externalStrokes.get(stickId);
+		if (!channel) return;
+		const stick = this.sticksById.get(channel.stroke.stickId);
 		if (!stick) return;
 
-		const dx = pageX - this.lastPoint.x;
-		const dy = pageY - this.lastPoint.y;
+		const dx = pageX - channel.lastPoint.x;
+		const dy = pageY - channel.lastPoint.y;
 		const dist = Math.hypot(dx, dy);
 		if (dist < 1.2) return;
 
 		const now = performance.now();
-		const dt = Math.max(1, now - this.lastPoint.time);
+		const dt = Math.max(1, now - channel.lastPoint.time);
 		const velocity = dist / dt;
-		const velWeight = Math.max(0.46, Math.min(1, 1.0 - Math.max(0, velocity - 0.38) * 0.25));
-		const targetWeight = pressure !== undefined ? Math.min(1, Math.max(0.42, pressure)) : velWeight;
-		const weight = this.lastPoint.weight * 0.62 + targetWeight * 0.38;
+		const velWeight = Math.max(0.42, Math.min(1, 1.0 - Math.max(0, velocity - 0.38) * 0.25));
+		const targetWeight = pressure !== undefined ? Math.min(1, Math.max(0.3, pressure)) : velWeight;
+		const weight = channel.lastPoint.weight * 0.58 + targetWeight * 0.42;
 
-		const midX = (this.lastPoint.x + pageX) * 0.5;
-		const midY = (this.lastPoint.y + pageY) * 0.5;
+		const midX = (channel.lastPoint.x + pageX) * 0.5;
+		const midY = (channel.lastPoint.y + pageY) * 0.5;
 
 		this.renderQuadCurve(
-			this.lastMid.x,
-			this.lastMid.y,
-			this.lastPoint.x,
-			this.lastPoint.y,
+			channel.lastMid.x,
+			channel.lastMid.y,
+			channel.lastPoint.x,
+			channel.lastPoint.y,
 			midX,
 			midY,
-			this.lastPoint.weight,
+			channel.lastPoint.weight,
 			weight,
 			stick,
-			this.currentRng
+			channel.rng
 		);
 
 		const cx = this.getCenterX();
-		this.currentStroke.points.push({ dx: pageX - cx, y: pageY, weight });
-		if (pageY < this.currentStroke.minY) this.currentStroke.minY = pageY;
-		if (pageY > this.currentStroke.maxY) this.currentStroke.maxY = pageY;
+		channel.stroke.points.push({ dx: pageX - cx, y: pageY, weight });
+		if (pageY < channel.stroke.minY) channel.stroke.minY = pageY;
+		if (pageY > channel.stroke.maxY) channel.stroke.maxY = pageY;
 
-		this.lastPoint = { x: pageX, y: pageY, time: now, weight };
-		this.lastMid = { x: midX, y: midY };
+		channel.lastPoint = { x: pageX, y: pageY, time: now, weight };
+		channel.lastMid = { x: midX, y: midY };
 	}
 
 	/** Commit and finish an active physical-crayon stroke */
-	public endExternalStroke(): void {
-		if (!this.externalStrokeActive) return;
+	public endExternalStroke(stickId?: string): void {
+		const ids = stickId ? [stickId] : Array.from(this.externalStrokes.keys());
+		let committed = false;
 
-		if (this.currentStroke && this.lastPoint && this.lastMid && this.currentRng) {
-			const stick = this.sticksById.get(this.currentStroke.stickId);
+		for (const id of ids) {
+			const channel = this.externalStrokes.get(id);
+			if (!channel) continue;
+			this.externalStrokes.delete(id);
+
+			const stick = this.sticksById.get(channel.stroke.stickId);
 			if (stick) {
 				this.renderLineSegment(
-					this.lastMid.x,
-					this.lastMid.y,
-					this.lastPoint.x,
-					this.lastPoint.y,
-					this.lastPoint.weight,
-					this.lastPoint.weight,
+					channel.lastMid.x,
+					channel.lastMid.y,
+					channel.lastPoint.x,
+					channel.lastPoint.y,
+					channel.lastPoint.weight,
+					channel.lastPoint.weight,
 					stick,
-					this.currentRng
+					channel.rng
 				);
 			}
-			this.strokes.push(this.currentStroke);
-			this.emitState();
+			this.strokes.push(channel.stroke);
+			committed = true;
 		}
 
-		this.externalStrokeActive = false;
-		this.currentStroke = null;
-		this.currentRng = null;
-		this.lastPoint = null;
-		this.lastMid = null;
+		if (committed) {
+			this.emitState();
+		}
 	}
 
 	public undo(): void {

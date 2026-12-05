@@ -107,6 +107,21 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			/>
 		</button>
 
+		<!-- Quiet Closed-Box Vortex Button (appears only when crayons are on the floor & box is closed; icon-only) -->
+		<button
+			type="button"
+			class="wax-closed-gather"
+			data-wax-closed-gather
+			hidden
+			aria-label="Vacuum dropped crayons back into the box"
+			title="Vacuum crayons back (R)"
+		>
+			<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+				<path d="M8 8.3C8 7.5 8.7 7 9.4 7.3C10.4 7.7 10.6 9 9.8 9.9C8.7 11.1 6.7 11.1 5.6 9.8C4.2 8.2 4.5 5.6 6.3 4.4C8.4 3 11.4 3.6 12.6 5.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+				<path d="M12.9 3.6L12.7 6.1L10.3 5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+			</svg>
+		</button>
+
 		<!-- Open Weathered Cardboard Tray (tethered on desktop; clean bottom dock on mobile; zero text) -->
 		<div id="wax-tray" class="wax-tray" data-wax-tray hidden>
 			<div class="wax-tray__tab" data-wax-tray-drag aria-hidden="true">
@@ -200,12 +215,12 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 						class="wax-tray__action wax-tray__action--gather"
 						data-wax-gather
 						hidden
-						aria-label="Gather dropped crayons back into box"
-						title="Put dropped crayons back"
+						aria-label="Vacuum all dropped crayons back into the box"
+						title="Vacuum crayons back into box (R)"
 					>
 						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-							<path d="M8 12.8V4.2M8 4.2L5.1 7.1M8 4.2L10.9 7.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-							<path d="M3.2 11.2V12.8C3.2 13.24 3.56 13.6 4 13.6H12C12.44 13.6 12.8 13.24 12.8 12.8V11.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+							<path d="M8 8.3C8 7.5 8.7 7 9.4 7.3C10.4 7.7 10.6 9 9.8 9.9C8.7 11.1 6.7 11.1 5.6 9.8C4.2 8.2 4.5 5.6 6.3 4.4C8.4 3 11.4 3.6 12.6 5.9" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+							<path d="M12.9 3.6L12.7 6.1L10.3 5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
 						</svg>
 					</button>
 
@@ -350,6 +365,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		filter: drop-shadow(3px 6px 8px rgba(17, 14, 11, 0.3));
 	}
 
+	:global(.wax-floor-stick.is-vacuumed) {
+		z-index: 6;
+		filter: drop-shadow(2px 8px 12px rgba(17, 14, 11, 0.24));
+	}
+
 	:global(.wax-floor-stick__img) {
 		display: block;
 		width: 100%;
@@ -441,6 +461,73 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	.wax-pack-btn:hover .wax-box-photo,
 	.wax-pack-btn:focus-visible .wax-box-photo {
 		transform: scale(1.024);
+	}
+
+	.wax-pack-btn.is-vacuuming .wax-box-photo {
+		animation: wax-box-inhale 0.24s ease-in-out infinite alternate;
+	}
+
+	/* Quiet obsidian vortex button below closed box when crayons are scattered on the floor */
+	.wax-closed-gather {
+		position: absolute;
+		top: 118px;
+		left: -14px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		border-radius: 999px;
+		background: #231F1B;
+		color: var(--bg);
+		pointer-events: auto;
+		cursor: pointer;
+		box-shadow: 0 6px 14px rgba(17, 15, 13, 0.22);
+		transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, opacity 0.2s ease;
+	}
+
+	.wax-closed-gather[hidden] {
+		display: none;
+	}
+
+	.wax-closed-gather:hover {
+		background: #38322C;
+		transform: scale(1.08);
+	}
+
+	.wax-closed-gather.is-vacuuming svg,
+	.wax-tray__action--gather.is-vacuuming svg {
+		animation: wax-vortex-spin 0.62s linear infinite;
+	}
+
+	@keyframes wax-vortex-spin {
+		from {
+			transform: rotate(0deg);
+		}
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	@keyframes wax-box-inhale {
+		from {
+			transform: scale(1) translateY(0);
+		}
+		to {
+			transform: scale(1.032, 0.985) translateY(-1px);
+		}
+	}
+
+	@keyframes wax-slot-catch {
+		0% {
+			transform: translateY(calc(-16px + var(--stick-dy, 0px))) rotate(0deg) scale(0.96);
+		}
+		55% {
+			transform: translateY(calc(25px + var(--stick-dy, 0px))) rotate(var(--stick-rot, 0deg)) scale(1.02);
+		}
+		100% {
+			transform: translateY(calc(19px + var(--stick-dy, 0px))) rotate(var(--stick-rot, 0deg)) scale(1);
+		}
 	}
 
 	/* ── Opened Weathered Tray (tethered to long red thread on desktop) ──── */
@@ -597,6 +684,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		transition-delay: 0ms;
 	}
 
+	/* Tactile spring overshoot bounce when a vacuumed crayon lands home in its slot */
+	.wax-tray.is-visible .wax-stick.is-caught .wax-stick__body {
+		animation: wax-slot-catch 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+
 	.wax-stick__img {
 		display: block;
 		width: 100%;
@@ -700,6 +792,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		display: none;
 	}
 
+	.wax-tray__action:hover:not(:disabled) {
+		color: #111110;
+		background: rgba(32, 26, 18, 0.1);
+	}
+
 	.wax-tray__action--scroll {
 		color: var(--bg);
 		background: #231F1B;
@@ -712,13 +809,15 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	}
 
 	.wax-tray__action--gather {
-		color: #1F1B17;
-		background: rgba(32, 26, 18, 0.09);
+		color: var(--bg);
+		background: #231F1B;
+		border-radius: 999px;
 	}
 
-	.wax-tray__action:hover:not(:disabled) {
-		color: #111110;
-		background: rgba(32, 26, 18, 0.1);
+	.wax-tray__action--gather:hover:not(:disabled) {
+		color: var(--bg);
+		background: #38322C;
+		transform: scale(1.06);
 	}
 
 	.wax-tray__action:disabled {
@@ -764,6 +863,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 
 		.wax-box-photo {
 			width: 58px;
+		}
+
+		.wax-closed-gather {
+			top: 84px;
+			left: -14px;
 		}
 
 		/* Whisper-quiet floating mini DRAW box badge once scrolled past hero */
@@ -874,6 +978,12 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			transition-duration: 0.01ms !important;
 			transition-delay: 0ms !important;
 		}
+		.wax-pack-btn.is-vacuuming .wax-box-photo,
+		.wax-closed-gather.is-vacuuming svg,
+		.wax-tray__action--gather.is-vacuuming svg,
+		.wax-tray.is-visible .wax-stick.is-caught .wax-stick__body {
+			animation: none !important;
+		}
 		.wax-pack-btn:hover .wax-box-photo {
 			transform: none;
 		}
@@ -899,6 +1009,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	const floorEl = document.querySelector<HTMLElement>('[data-wax-floor]');
 	const mobileDockBtn = document.querySelector<HTMLButtonElement>('[data-wax-mobile-dock]');
 	const openBtn = document.querySelector<HTMLButtonElement>('[data-wax-open]');
+	const closedGatherBtn = document.querySelector<HTMLButtonElement>('[data-wax-closed-gather]');
 	const tray = document.querySelector<HTMLElement>('[data-wax-tray]');
 	const sleeveEl = document.querySelector<HTMLElement>('[data-wax-sleeve]');
 	const trayTabEl = document.querySelector<HTMLElement>('[data-wax-tray-drag]');
@@ -919,6 +1030,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		floorEl &&
 		mobileDockBtn &&
 		openBtn &&
+		closedGatherBtn &&
 		tray &&
 		sleeveEl &&
 		closeBtn &&
@@ -1048,6 +1160,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				}
 				const count = droppedIds.size;
 				gatherBtn!.hidden = count === 0;
+				closedGatherBtn!.hidden = count === 0 || isOpen;
 				spillBtn!.hidden = count >= WAX_STICKS.length;
 			},
 			onPickUp(stickId) {
@@ -1058,10 +1171,26 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 					engine.setActiveStick(stickId);
 				}
 			},
-			onReturnToBox() {
-				if (!isMobile()) {
-					rope.impulse((Math.random() - 0.5) * 2.2, 1.4, (Math.random() - 0.5) * 0.14);
+			onReturnToBox(stickId, arrival) {
+				const btn = stickBtnById.get(stickId);
+				if (btn) {
+					btn.classList.remove('is-caught');
+					void btn.offsetWidth;
+					btn.classList.add('is-caught');
+					window.setTimeout(() => btn.classList.remove('is-caught'), 360);
 				}
+				if (!isMobile()) {
+					// Predominantly vertical catch-bob + restrained lateral jiggle so box stays framed on right wall
+					const kickX = arrival ? Math.max(-2.0, Math.min(1.5, arrival.vx * 0.0014)) : (Math.random() - 0.5) * 1.4;
+					const kickY = arrival ? Math.max(-4.5, Math.min(-1.8, arrival.vy * 0.003)) : -2.8;
+					rope.impulse(kickX, kickY, (Math.random() - 0.5) * 0.18);
+				}
+			},
+			onVacuumStateChange(active) {
+				gatherBtn!.classList.toggle('is-vacuuming', active);
+				closedGatherBtn!.classList.toggle('is-vacuuming', active);
+				openBtn!.classList.toggle('is-vacuuming', active);
+				tray!.classList.toggle('is-vacuuming', active);
 			},
 			onHoldChange(stickId) {
 				heldStickId = stickId;
@@ -1071,14 +1200,14 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				}
 				updateSwatch(heldStickId ?? hoveredStickId ?? engine.getActiveStick()?.id ?? null);
 			},
-			onDrawStart(stickId, pageX, pageY) {
-				engine.beginExternalStroke(stickId, pageX, pageY);
+			onDrawStart(stickId, pageX, pageY, pressure) {
+				engine.beginExternalStroke(stickId, pageX, pageY, pressure);
 			},
-			onDrawMove(_stickId, pageX, pageY) {
-				engine.moveExternalStroke(pageX, pageY);
+			onDrawMove(stickId, pageX, pageY, pressure) {
+				engine.moveExternalStroke(stickId, pageX, pageY, pressure);
 			},
-			onDrawEnd() {
-				engine.endExternalStroke();
+			onDrawEnd(stickId) {
+				engine.endExternalStroke(stickId);
 			},
 		});
 
@@ -1228,6 +1357,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			rig!.dataset.open = 'true';
 			openBtn!.setAttribute('aria-expanded', 'true');
 			tray!.hidden = false;
+			closedGatherBtn!.hidden = true;
 			syncMobileScrollDock();
 
 			if (isMobile()) {
@@ -1271,6 +1401,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			rope.impulse(4.2, 4.0, 0.36);
 
 			syncFloorInset();
+			closedGatherBtn!.hidden = floorPhysics.getDroppedCount() === 0;
 			syncMobileScrollDock();
 
 			closeTimer = window.setTimeout(() => {
@@ -1427,6 +1558,11 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		});
 
 		gatherBtn.addEventListener('click', () => {
+			floorPhysics.gatherAll();
+		});
+
+		closedGatherBtn.addEventListener('click', (e) => {
+			e.stopPropagation();
 			floorPhysics.gatherAll();
 		});
 
@@ -1614,6 +1750,21 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 					engine.setActiveStick(null);
 				} else {
 					closePack(true);
+				}
+				return;
+			}
+
+			if (
+				!e.metaKey &&
+				!e.ctrlKey &&
+				!e.altKey &&
+				e.key.toLowerCase() === 'r' &&
+				floorPhysics.getDroppedCount() > 0
+			) {
+				const tag = (e.target as HTMLElement | null)?.tagName;
+				if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+					e.preventDefault();
+					floorPhysics.gatherAll();
 				}
 			}
 		});
