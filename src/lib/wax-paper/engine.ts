@@ -106,6 +106,7 @@ interface StrokePoint {
 }
 
 interface WaxStroke {
+	id: number;
 	stickId: string;
 	seed: number;
 	points: StrokePoint[];
@@ -206,7 +207,11 @@ export interface WaxEngineState {
 }
 
 export interface WaxStrokePath {
-	points: Array<{ x: number; y: number }>;
+	id: number;
+	stickId: string;
+	pigment: string;
+	/** Horizontal offsets from stage center (dx) + document Y so helpers stay locked even if window resizes */
+	points: Array<{ dx: number; y: number }>;
 	minY: number;
 	maxY: number;
 }
@@ -236,6 +241,7 @@ export class WaxPaperEngine {
 
 	private tooth: Float32Array | null = null;
 	private strokes: WaxStroke[] = [];
+	private nextStrokeId = 1;
 	private activeStickId: string | null = null;
 	private currentStroke: WaxStroke | null = null;
 	private currentRng: (() => number) | null = null;
@@ -292,36 +298,68 @@ export class WaxPaperEngine {
 		return total;
 	}
 
-	/** Return document-space polylines of all visible pigment strokes for gallery caretakers to scrub */
+	public getStageCenterX(): number {
+		return this.getCenterX();
+	}
+
+	/** Return center-relative polylines of all visible pigment strokes for helpers to trace continuously */
 	public getStrokePaths(): WaxStrokePath[] {
 		const cx = this.getCenterX();
 		const paths: WaxStrokePath[] = [];
 		for (const s of this.strokes) {
 			const stick = this.sticksById.get(s.stickId);
-			if (stick?.isEraser || s.points.length === 0) continue;
-			const sampled: Array<{ x: number; y: number }> = [];
+			if (!stick || stick.isEraser || s.points.length === 0) continue;
+			const sampled: Array<{ dx: number; y: number }> = [];
 			let lastX = -99999;
 			let lastY = -99999;
 			for (let i = 0; i < s.points.length; i++) {
-				const px = cx + s.points[i].dx;
+				const dx = s.points[i].dx;
+				const px = cx + dx;
 				const py = s.points[i].y;
-				if (i === 0 || i === s.points.length - 1 || Math.hypot(px - lastX, py - lastY) >= 24) {
-					sampled.push({ x: px, y: py });
+				if (i === 0 || i === s.points.length - 1 || Math.hypot(px - lastX, py - lastY) >= 14) {
+					sampled.push({ dx, y: py });
 					lastX = px;
 					lastY = py;
 				}
 			}
-			paths.push({ points: sampled, minY: s.minY, maxY: s.maxY });
+			paths.push({
+				id: s.id,
+				stickId: s.stickId,
+				pigment: stick.pigment,
+				points: sampled,
+				minY: s.minY,
+				maxY: s.maxY,
+			});
 		}
 		return paths;
 	}
 
 	/**
-	 * Live physical wax erase pass driven by a gallery caretaker's miniature gum eraser/cloth.
-	 * Uses destination-out with paper-tooth grain so wax visibly scrubs away beneath their arms.
+	 * Remove a stroke record AFTER a helper has physically traced and scrubbed it off the canvas.
+	 * Never wipes canvas pixels — every erased pixel comes strictly from physical scrubbing!
 	 */
-	public eraseBrushAt(pageX: number, pageY: number, radius = 22): void {
-		const margin = radius + 6;
+	public removeStrokeRecord(strokeId: number): void {
+		const idx = this.strokes.findIndex((s) => s.id === strokeId);
+		if (idx === -1) return;
+		this.strokes.splice(idx, 1);
+		this.emitState();
+	}
+
+	/** Remove purely eraser-only records when no pigment strokes remain */
+	public pruneOrphanEraserRecords(): void {
+		const hasPigment = this.strokes.some((s) => !this.sticksById.get(s.stickId)?.isEraser);
+		if (!hasPigment && this.strokes.length > 0) {
+			this.strokes = [];
+			this.emitState();
+		}
+	}
+
+	/**
+	 * Live physical wax erase pass driven by a helper's miniature gum eraser or cloth.
+	 * Uses destination-out with full core removal so wax visibly scrubs away beneath their hand.
+	 */
+	public eraseBrushAt(pageX: number, pageY: number, radius = 24, thorough = true): void {
+		const margin = radius + 8;
 		const minTile = Math.max(0, Math.floor((pageY - margin) / TILE_HEIGHT));
 		const maxTile = Math.max(0, Math.floor((pageY + margin) / TILE_HEIGHT));
 
@@ -336,10 +374,9 @@ export class WaxPaperEngine {
 			entry.ctx.save();
 			entry.ctx.globalCompositeOperation = 'destination-out';
 			const ly = pageY - entry.top;
-			// Soft core lift + paper-tooth speckled rim for authentic hand-rubbed cloth/gum erasure
-			const grad = entry.ctx.createRadialGradient(pageX, ly, radius * 0.15, pageX, ly, radius);
-			grad.addColorStop(0, 'rgba(0,0,0,0.92)');
-			grad.addColorStop(0.62, 'rgba(0,0,0,0.68)');
+			const grad = entry.ctx.createRadialGradient(pageX, ly, radius * (thorough ? 0.45 : 0.2), pageX, ly, radius);
+			grad.addColorStop(0, thorough ? 'rgba(0,0,0,1)' : 'rgba(0,0,0,0.94)');
+			grad.addColorStop(0.74, thorough ? 'rgba(0,0,0,0.96)' : 'rgba(0,0,0,0.72)');
 			grad.addColorStop(1, 'rgba(0,0,0,0)');
 			entry.ctx.fillStyle = grad;
 			entry.ctx.beginPath();
@@ -347,16 +384,15 @@ export class WaxPaperEngine {
 			entry.ctx.fill();
 		}
 
-		// Speckled paper-tooth rim pass
-		const grains = 14;
+		const grains = 12;
 		for (let i = 0; i < grains; i++) {
 			const a = this.caretakerRng() * Math.PI * 2;
-			const r = (0.45 + this.caretakerRng() * 0.65) * radius;
+			const r = (0.55 + this.caretakerRng() * 0.55) * radius;
 			const gx = pageX + Math.cos(a) * r;
 			const gy = pageY + Math.sin(a) * r;
 			const tooth = this.sampleTooth(gx, gy);
-			const alpha = 0.45 + tooth * 0.45;
-			const size = 3 + this.caretakerRng() * 4.5;
+			const alpha = thorough ? 0.72 + tooth * 0.28 : 0.45 + tooth * 0.45;
+			const size = 3.2 + this.caretakerRng() * 4.2;
 			for (const entry of tileEntries) {
 				const ly = gy - entry.top;
 				if (ly < -10 || ly > TILE_HEIGHT + 10) continue;
@@ -369,6 +405,106 @@ export class WaxPaperEngine {
 
 		for (const entry of tileEntries) {
 			entry.ctx.restore();
+		}
+	}
+
+	/**
+	 * Continuous physical capsule erase between two consecutive helper hand positions
+	 * so walking along a stroke never leaves missed gaps between animation frames.
+	 */
+	public eraseSegment(x0: number, y0: number, x1: number, y1: number, radius = 25): void {
+		const minY = Math.min(y0, y1) - radius - 8;
+		const maxY = Math.max(y0, y1) + radius + 8;
+		const minTile = Math.max(0, Math.floor(minY / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor(maxY / TILE_HEIGHT));
+
+		for (let t = minTile; t <= maxTile; t++) {
+			const tile = this.tiles.get(t);
+			if (!tile) continue;
+			const top = t * TILE_HEIGHT;
+			tile.ctx.save();
+			tile.ctx.globalCompositeOperation = 'destination-out';
+			tile.ctx.lineCap = 'round';
+			tile.ctx.lineJoin = 'round';
+			// Solid core wipe directly along the helper's scrubbing path
+			tile.ctx.strokeStyle = 'rgba(0,0,0,1)';
+			tile.ctx.lineWidth = radius * 1.48;
+			tile.ctx.beginPath();
+			tile.ctx.moveTo(x0, y0 - top);
+			tile.ctx.lineTo(x1, y1 - top);
+			tile.ctx.stroke();
+
+			// Soft feathered outer rim for authentic eraser edge
+			tile.ctx.strokeStyle = 'rgba(0,0,0,0.48)';
+			tile.ctx.lineWidth = radius * 1.92;
+			tile.ctx.beginPath();
+			tile.ctx.moveTo(x0, y0 - top);
+			tile.ctx.lineTo(x1, y1 - top);
+			tile.ctx.stroke();
+			tile.ctx.restore();
+		}
+	}
+
+	/**
+	 * Stamp a tiny stubborn smudge of wax residue left behind by a hasty first-wave helper,
+	 * giving the second-wave "inspector" helper a real visible mark to come back and scrub!
+	 */
+	public stampResidueSmudge(pageX: number, pageY: number, pigmentHex: string): void {
+		this.syncStageDimensions();
+		const rgb = hexToRgb(pigmentHex);
+		const radius = 12;
+		const minTile = Math.max(0, Math.floor((pageY - radius - 4) / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor((pageY + radius + 4) / TILE_HEIGHT));
+
+		for (let t = minTile; t <= maxTile; t++) {
+			const tile = this.getOrCreateTile(t);
+			if (!tile) continue;
+			const top = t * TILE_HEIGHT;
+			const ctx = tile.ctx;
+			ctx.save();
+			// Subtle streaky rubbed-wax smudge + a few paper-tooth flecks
+			const ly = pageY - top;
+			const grad = ctx.createRadialGradient(pageX, ly, 1, pageX, ly, radius);
+			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.38)`);
+			grad.addColorStop(0.55, `rgba(${rgb.r},${rgb.g},${rgb.b},0.22)`);
+			grad.addColorStop(1, `rgba(${rgb.r},${rgb.g},${rgb.b},0)`);
+			ctx.fillStyle = grad;
+			ctx.beginPath();
+			ctx.ellipse(pageX, ly, radius * 1.15, radius * 0.72, (this.caretakerRng() - 0.5) * 1.4, 0, Math.PI * 2);
+			ctx.fill();
+
+			for (let i = 0; i < 16; i++) {
+				const a = this.caretakerRng() * Math.PI * 2;
+				const r = this.caretakerRng() * radius * 0.9;
+				const gx = pageX + Math.cos(a) * r;
+				const gy = pageY + Math.sin(a) * r * 0.65;
+				const tooth = this.sampleTooth(gx, gy);
+				if (tooth < 0.42) continue;
+				const alpha = 0.24 + tooth * 0.34;
+				ctx.fillStyle = `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha.toFixed(3)})`;
+				ctx.fillRect(gx - 1.2, gy - top - 0.9, 2.4, 1.8);
+			}
+			ctx.restore();
+		}
+	}
+
+	/**
+	 * When water splashes over existing wax strokes, bleed a faint murky halo
+	 * around nearby pigment points so water visibly makes a damp waxy mess!
+	 */
+	public bleedNearPoint(pageX: number, pageY: number, radius: number): void {
+		const cx = this.getCenterX();
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (!stick || stick.isEraser) continue;
+			if (s.maxY < pageY - radius || s.minY > pageY + radius) continue;
+			for (let i = 0; i < s.points.length; i += 4) {
+				const px = cx + s.points[i].dx;
+				const py = s.points[i].y;
+				if (Math.hypot(px - pageX, py - pageY) <= radius) {
+					this.stampResidueSmudge(px + (this.caretakerRng() - 0.5) * 14, py + 6 + this.caretakerRng() * 14, stick.pigment);
+				}
+			}
 		}
 	}
 
@@ -393,6 +529,7 @@ export class WaxPaperEngine {
 		const seed = ((Date.now() ^ Math.floor(pageX * 73) ^ Math.floor(pageY * 151) ^ (this.strokes.length * 31)) >>> 0) || 1;
 
 		const stroke: WaxStroke = {
+			id: this.nextStrokeId++,
 			stickId,
 			seed,
 			points: [{ dx: pageX - cx, y: pageY, weight }],
@@ -611,6 +748,7 @@ export class WaxPaperEngine {
 		const seed = ((Date.now() ^ Math.floor(x * 73) ^ Math.floor(y * 151)) >>> 0) || 1;
 
 		const stroke: WaxStroke = {
+			id: this.nextStrokeId++,
 			stickId: this.activeStickId,
 			seed,
 			points: [{ dx: x - cx, y, weight: pressure }],

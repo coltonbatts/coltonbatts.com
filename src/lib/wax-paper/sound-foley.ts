@@ -20,6 +20,7 @@ export class TactileFoleyEngine {
 	private lastTapAt = 0;
 	private lastCreakAt = 0;
 	private lastScrubAt = 0;
+	private lastMopAt = 0;
 	private lastKnockAt = 0;
 	private lastRattleAt = 0;
 
@@ -414,7 +415,7 @@ export class TactileFoleyEngine {
 		src.start(t, Math.random() * 0.6, 0.3);
 	}
 
-	/** Ultra-soft cloth/eraser brush swish as gallery caretakers scrub away wax */
+	/** Ultra-soft cloth/eraser brush swish as gallery helpers scrub away wax */
 	public playClothScrub(): void {
 		if (this.muted) return;
 		const nowMs = performance.now();
@@ -426,6 +427,67 @@ export class TactileFoleyEngine {
 
 		const t = ctx.currentTime;
 		this.triggerNoiseBurst(ctx, t, 1380 + Math.random() * 480, 1.35, 0.065, 0.095);
+	}
+
+	/** Comedic wet splash + glugging water droplets when "Clean Page" dumps water on the paper */
+	public playWaterPour(): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+
+		const t = ctx.currentTime;
+
+		// Soft liquid splash wash
+		const src = ctx.createBufferSource();
+		src.buffer = this.noiseBuffer;
+
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'bandpass';
+		filter.Q.value = 1.4;
+		filter.frequency.setValueAtTime(1650, t);
+		filter.frequency.exponentialRampToValueAtTime(520, t + 0.34);
+
+		const gain = ctx.createGain();
+		gain.gain.setValueAtTime(0.0001, t);
+		gain.gain.linearRampToValueAtTime(0.26, t + 0.035);
+		gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+
+		src.connect(filter);
+		filter.connect(gain);
+		gain.connect(this.masterGain);
+		src.start(t, Math.random() * 0.5, 0.42);
+
+		// 4 tiny staggered water droplet plinks
+		for (let i = 0; i < 4; i++) {
+			const dt = 0.04 + i * 0.065 + Math.random() * 0.025;
+			const osc = ctx.createOscillator();
+			const g = ctx.createGain();
+			const base = 520 + Math.random() * 420;
+			osc.type = 'sine';
+			osc.frequency.setValueAtTime(base, t + dt);
+			osc.frequency.exponentialRampToValueAtTime(base * 1.95, t + dt + 0.045);
+			g.gain.setValueAtTime(0.0001, t + dt);
+			g.gain.linearRampToValueAtTime(0.085, t + dt + 0.006);
+			g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.052);
+			osc.connect(g);
+			g.connect(this.masterGain);
+			osc.start(t + dt);
+			osc.stop(t + dt + 0.056);
+		}
+	}
+
+	/** Soft damp towel blot / tiny wet squeegee squeak as helpers mop up water puddles */
+	public playWetMop(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastMopAt < 185) return;
+		this.lastMopAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		this.triggerNoiseBurst(ctx, t, 880 + Math.random() * 340, 1.8, 0.08, 0.11);
 	}
 
 	public destroy(): void {

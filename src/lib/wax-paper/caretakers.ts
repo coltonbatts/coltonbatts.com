@@ -1,9 +1,11 @@
-import type { WaxPaperEngine } from './engine';
+import type { WaxPaperEngine, WaxStrokePath } from './engine';
 import type { KnockableTypeEngine } from './knockable-type';
+import type { WaterSpillEngine, WetSpot } from './water-spill';
 
 export interface CaretakerCallbacks {
 	onPrintLift?: (lifting: boolean) => void;
 	onScrubTick?: () => void;
+	onMopTick?: () => void;
 	onComplete?: () => void;
 }
 
@@ -11,13 +13,51 @@ export interface CaretakerOptions {
 	canvas: HTMLCanvasElement;
 	waxEngine: WaxPaperEngine;
 	typeEngine: KnockableTypeEngine;
+	waterEngine?: WaterSpillEngine;
 	reducedMotion: boolean;
 	callbacks?: CaretakerCallbacks;
 }
 
-type TaskKind =
-	| { kind: 'erase'; x: number; y: number; pathBreak: boolean }
-	| { kind: 'straighten'; wordId: string; x: number; y: number };
+type HelperJob =
+	| {
+			kind: 'erase_stroke';
+			strokeId: number;
+			pigment: string;
+			points: Array<{ dx: number; y: number }>;
+			pointIndex: number;
+			reachedStart: boolean;
+			leaveResidue: boolean;
+			lastEraseX: number | null;
+			lastEraseY: number | null;
+	  }
+	| {
+			kind: 'scrub_residue';
+			dx: number;
+			y: number;
+			holdTime: number;
+	  }
+	| {
+			kind: 'mop_water';
+			spotId: number;
+			x: number;
+			y: number;
+			radius: number;
+			holdTime: number;
+			lastMopX: number | null;
+			lastMopY: number | null;
+	  }
+	| {
+			kind: 'straighten';
+			wordId: string;
+			x: number;
+			y: number;
+	  };
+
+interface ResidueSpot {
+	dx: number;
+	y: number;
+	pigment: string;
+}
 
 type AgentPhase = 'peeking' | 'hopping_out' | 'working' | 'returning' | 'tucking' | 'done';
 
@@ -81,19 +121,19 @@ interface CaretakerAgent {
 	phaseTime: number;
 	stridePhase: number;
 	scrubPhase: number;
-	scrubHold: number;
 	shoveTimer: number;
 	isScrubbing: boolean;
+	isMopping: boolean;
 	isWalking: boolean;
-	tasks: TaskKind[];
-	taskIndex: number;
-	moveSpeed: number;
+	jobs: HelperJob[];
+	jobIndex: number;
+	walkSpeed: number;
+	scrubSpeed: number;
 	emerge: number;
 }
 
 const PRINT_SELECTORS = '.lux-hero__plate-btn, .lux-print__trigger';
 
-// Editorial museum-preparator palettes matched to alabaster (#F7F6F2) & obsidian ink (#111110)
 const WARDROBES: readonly Wardrobe[] = [
 	{
 		coat: '#EAE5DA',
@@ -131,24 +171,28 @@ const WARDROBES: readonly Wardrobe[] = [
 ];
 
 /**
- * Miniature articulated gallery preparators (tiny scale-model humans with
- * real walking kinematics, scrubbing arms, two-handed type straightening, and
- * directional gallery cast shadows) that lift the bottom edge of the nearest
- * mounted photograph in 3D perspective, emerge onto the alabaster page, clean
- * up wax strokes & knocked lettering, and slip quietly back underneath.
+ * Miniature articulated gallery preparators that emerge from beneath 3D-lifted
+ * photographs to physically scrub every single wax stroke, blot wet water puddles,
+ * and straighten knocked typography right beneath their moving hands.
  *
- * Consumes 0% CPU when idle.
+ * ZERO magic canvas wipes: every single erased mark is physically traced by a
+ * helper's hand. Hasty Wave 1 helpers even occasionally leave 1–2 tiny smears of
+ * stubborn wax residue behind, prompting a comedic Wave 2 detail-inspector to
+ * peek back out a beat later and polish them completely spotless!
  */
 export class GalleryCaretakers {
 	private readonly canvas: HTMLCanvasElement;
 	private readonly ctx: CanvasRenderingContext2D | null;
 	private readonly waxEngine: WaxPaperEngine;
 	private readonly typeEngine: KnockableTypeEngine;
+	private readonly waterEngine?: WaterSpillEngine;
 	private readonly callbacks?: CaretakerCallbacks;
 
 	private reducedMotion: boolean;
 	private portals: PrintPortal[] = [];
 	private agents: CaretakerAgent[] = [];
+	private pendingResidues: ResidueSpot[] = [];
+	private residueTimer: number | null = null;
 	private rafId: number | null = null;
 	private lastTs = 0;
 	private dpr = 1;
@@ -156,7 +200,7 @@ export class GalleryCaretakers {
 	private viewH = 0;
 	private active = false;
 	private isAutonomousRun = false;
-	private pendingClear = false;
+	private currentWave: 1 | 2 = 1;
 	private nextAgentId = 1;
 
 	constructor(options: CaretakerOptions) {
@@ -164,6 +208,7 @@ export class GalleryCaretakers {
 		this.ctx = options.canvas.getContext('2d');
 		this.waxEngine = options.waxEngine;
 		this.typeEngine = options.typeEngine;
+		this.waterEngine = options.waterEngine;
 		this.reducedMotion = options.reducedMotion;
 		this.callbacks = options.callbacks;
 
@@ -201,73 +246,150 @@ export class GalleryCaretakers {
 		return this.active && this.isAutonomousRun;
 	}
 
+	public hasPendingResidues(): boolean {
+		return this.pendingResidues.length > 0;
+	}
+
 	/**
-	 * Dispatch 1–3 tiny articulated gallery preparators from beneath the closest
-	 * mounted photograph(s) (or alabaster margins) to scrub wax & straighten words.
+	 * Dispatch 1–3 tiny articulated gallery preparators to physically trace & scrub
+	 * every wax stroke, blot every wet water puddle, and straighten knocked words.
 	 */
 	public startCleanup(autonomous = false): boolean {
 		const paths = this.waxEngine.getStrokePaths();
+		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
 		const displacedWords = this.typeEngine.getDisplacedWords();
-		const hasWax = paths.length > 0 || this.waxEngine.getStrokeCount() > 0;
-		const hasWords = displacedWords.length > 0;
+		const hasResidues = this.pendingResidues.length > 0;
 
-		if (!hasWax && !hasWords) return false;
+		if (paths.length === 0 && wetSpots.length === 0 && displacedWords.length === 0 && !hasResidues) {
+			this.waxEngine.pruneOrphanEraserRecords();
+			return false;
+		}
 
 		if (this.reducedMotion) {
 			this.waxEngine.clear();
+			this.waterEngine?.clearImmediate();
 			this.typeEngine.straightenAll(true);
+			this.pendingResidues = [];
 			this.callbacks?.onComplete?.();
 			return true;
 		}
 
 		if (this.active) return true;
 
+		if (this.residueTimer !== null) {
+			window.clearTimeout(this.residueTimer);
+			this.residueTimer = null;
+		}
+
 		this.isAutonomousRun = autonomous;
-		this.pendingClear = hasWax;
+		this.currentWave = 1;
 
-		const viewCenterY = window.scrollY + window.innerHeight * 0.5;
-		const sortedPaths = [...paths].sort((a, b) => {
-			const da = Math.abs((a.minY + a.maxY) * 0.5 - viewCenterY);
-			const db = Math.abs((b.minY + b.maxY) * 0.5 - viewCenterY);
-			return da - db;
-		});
+		// Build real intact jobs (strokes stay intact polylines so nothing is ever skipped!)
+		const rawJobs: HelperJob[] = [];
 
-		const allTasks: TaskKind[] = [];
-		let totalPts = 0;
-		for (const p of sortedPaths) totalPts += p.points.length;
-		const stride = totalPts > 42 ? Math.ceil(totalPts / 42) : 1;
+		// Choose up to 2 strokes where hasty Wave 1 helpers leave a tiny visible smear for Wave 2
+		const residueSlots = paths.length >= 2 ? 2 : paths.length === 1 ? 1 : 0;
+		let residuesPlanned = 0;
 
-		for (const path of sortedPaths) {
-			for (let i = 0; i < path.points.length; i += stride) {
-				const pt = path.points[i];
-				allTasks.push({ kind: 'erase', x: pt.x, y: pt.y, pathBreak: i === 0 });
+		for (let i = 0; i < paths.length; i++) {
+			const p = paths[i];
+			if (p.points.length === 0) continue;
+			const leaveResidue = residuesPlanned < residueSlots;
+			if (leaveResidue) residuesPlanned++;
+			rawJobs.push({
+				kind: 'erase_stroke',
+				strokeId: p.id,
+				pigment: p.pigment,
+				points: p.points.map((pt) => ({ ...pt })),
+				pointIndex: 0,
+				reachedStart: false,
+				leaveResidue,
+				lastEraseX: null,
+				lastEraseY: null,
+			});
+		}
+
+		// Add any leftover residue spots already on the page
+		if (hasResidues) {
+			for (const r of this.pendingResidues) {
+				rawJobs.push({ kind: 'scrub_residue', dx: r.dx, y: r.y, holdTime: 0 });
 			}
-			const last = path.points[path.points.length - 1];
-			if (path.points.length > 1 && (path.points.length - 1) % stride !== 0) {
-				allTasks.push({ kind: 'erase', x: last.x, y: last.y, pathBreak: false });
-			}
+			this.pendingResidues = [];
+		}
+
+		for (const spot of wetSpots) {
+			rawJobs.push({
+				kind: 'mop_water',
+				spotId: spot.id,
+				x: spot.x,
+				y: spot.y,
+				radius: spot.radius,
+				holdTime: 0,
+				lastMopX: null,
+				lastMopY: null,
+			});
 		}
 
 		for (const word of displacedWords) {
-			allTasks.push({ kind: 'straighten', wordId: word.id, x: word.pageX, y: word.pageY });
+			rawJobs.push({
+				kind: 'straighten',
+				wordId: word.id,
+				x: word.pageX,
+				y: word.pageY,
+			});
 		}
 
-		if (allTasks.length === 0) {
-			this.waxEngine.clear();
-			this.callbacks?.onComplete?.();
-			return true;
-		}
+		if (rawJobs.length === 0) return false;
 
 		const mobile = window.innerWidth <= 768;
+		const totalComplexity = paths.length * 2 + wetSpots.length + displacedWords.length;
 		const desiredCount =
-			allTasks.length >= 18 ? (mobile ? 2 : 3) : allTasks.length >= 7 ? 2 : 1;
+			totalComplexity >= 8 ? (mobile ? 2 : 3) : totalComplexity >= 3 ? 2 : 1;
 
-		const buckets: TaskKind[][] = Array.from({ length: desiredCount }, () => []);
-		const byY = [...allTasks].sort((a, b) => a.y - b.y || a.x - b.x);
-		const chunkSize = Math.ceil(byY.length / desiredCount);
-		for (let i = 0; i < desiredCount; i++) {
-			const slice = byY.slice(i * chunkSize, (i + 1) * chunkSize);
-			if (slice.length > 0) buckets[i] = slice;
+		this.dispatchWave(rawJobs, desiredCount, false);
+		return true;
+	}
+
+	/**
+	 * Wave 2 comedic follow-up: after Wave 1 trots proudly back under the photo,
+	 * a fresh tiny inspector peeks back out to polish the 1–2 stubborn smears left behind!
+	 */
+	private startResidueInspectorWave(): void {
+		if (this.active || this.reducedMotion || this.pendingResidues.length === 0) return;
+
+		const spots = this.pendingResidues.splice(0, this.pendingResidues.length);
+		const jobs: HelperJob[] = spots.map((s) => ({
+			kind: 'scrub_residue',
+			dx: s.dx,
+			y: s.y,
+			holdTime: 0,
+		}));
+
+		// Also pick up any wet spots or knocked words that happened to appear during the pause
+		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
+		for (const spot of wetSpots) {
+			jobs.push({
+				kind: 'mop_water',
+				spotId: spot.id,
+				x: spot.x,
+				y: spot.y,
+				radius: spot.radius,
+				holdTime: 0,
+				lastMopX: null,
+				lastMopY: null,
+			});
+		}
+
+		this.currentWave = 2;
+		this.dispatchWave(jobs, spots.length >= 3 ? 2 : 1, true);
+	}
+
+	private dispatchWave(rawJobs: HelperJob[], desiredCount: number, forceClothWardrobe: boolean): void {
+		const buckets: HelperJob[][] = Array.from({ length: Math.min(desiredCount, rawJobs.length) }, () => []);
+		// Sort jobs vertically so each helper covers a coherent spatial region
+		const sorted = [...rawJobs].sort((a, b) => this.getJobAnchor(a).y - this.getJobAnchor(b).y);
+		for (let i = 0; i < sorted.length; i++) {
+			buckets[i % buckets.length].push(sorted[i]);
 		}
 
 		this.agents = [];
@@ -277,13 +399,16 @@ export class GalleryCaretakers {
 			p.liftedSoundPlayed = false;
 		}
 
+		const mobile = window.innerWidth <= 768;
 		const docW = document.documentElement.clientWidth || window.innerWidth;
-		for (let i = 0; i < buckets.length; i++) {
-			const tasks = buckets[i];
-			if (tasks.length === 0) continue;
 
-			const centroidX = tasks.reduce((s, t) => s + t.x, 0) / tasks.length;
-			const centroidY = tasks.reduce((s, t) => s + t.y, 0) / tasks.length;
+		for (let i = 0; i < buckets.length; i++) {
+			const jobs = buckets[i];
+			if (jobs.length === 0) continue;
+
+			const anchors = jobs.map((j) => this.getJobAnchor(j));
+			const centroidX = anchors.reduce((s, pt) => s + pt.x, 0) / anchors.length;
+			const centroidY = anchors.reduce((s, pt) => s + pt.y, 0) / anchors.length;
 
 			const portal = this.findNearestPortal(centroidX, centroidY);
 			const scale = mobile ? 0.88 : 1.0 + (i % 2) * 0.06;
@@ -308,14 +433,25 @@ export class GalleryCaretakers {
 				homeY = Math.max(120, centroidY);
 			}
 
-			const orderedTasks = this.orderTasksNearest(tasks, homeX, homeY);
-			const routeDist = this.measureRouteDistance(orderedTasks, homeX, homeY);
-			const targetWorkSec = Math.min(5.6, Math.max(2.4, 2.0 + orderedTasks.length * 0.13));
-			const moveSpeed = Math.max(300, Math.min(680, routeDist / targetWorkSec));
+			// Order whole jobs by nearest-neighbor (and reverse stroke direction if tail is closer!)
+			const orderedJobs = this.orderJobsNearest(jobs, homeX, homeY);
+			const totalDist = this.measureJobsDistance(orderedJobs, homeX, homeY);
+
+			// Keep speeds brisk and readable while guaranteeing EVERY stroke segment is physically traced
+			const walkSpeed = Math.max(330, Math.min(540, totalDist / 4.2));
+			const scrubSpeed = Math.max(240, Math.min(440, totalDist / 5.2));
+
+			const baseWardrobe = forceClothWardrobe
+				? WARDROBES[1]
+				: WARDROBES[(i + this.nextAgentId) % WARDROBES.length];
+			const hasWaterJob = orderedJobs.some((j) => j.kind === 'mop_water');
+			const wardrobe: Wardrobe = hasWaterJob || forceClothWardrobe
+				? { ...baseWardrobe, carryingCloth: true }
+				: baseWardrobe;
 
 			this.agents.push({
 				id: this.nextAgentId++,
-				wardrobe: WARDROBES[(i + this.nextAgentId) % WARDROBES.length],
+				wardrobe,
 				portal,
 				marginSide,
 				homeX,
@@ -325,51 +461,60 @@ export class GalleryCaretakers {
 				facing: centroidX >= homeX ? 1 : -1,
 				scale,
 				phase: 'peeking',
-				phaseTime: -i * 0.15,
+				phaseTime: -i * 0.16,
 				stridePhase: Math.random() * Math.PI * 2,
 				scrubPhase: 0,
-				scrubHold: 0,
 				shoveTimer: 0,
 				isScrubbing: false,
+				isMopping: false,
 				isWalking: false,
-				tasks: orderedTasks,
-				taskIndex: 0,
-				moveSpeed,
+				jobs: orderedJobs,
+				jobIndex: 0,
+				walkSpeed,
+				scrubSpeed,
 				emerge: 0,
 			});
 		}
 
-		if (this.agents.length === 0) return false;
+		if (this.agents.length === 0) return;
 
 		this.active = true;
 		this.canvas.hidden = false;
 		this.configureCanvas();
 		this.startLoop();
-		return true;
 	}
 
-	/** Politely recall autonomous preparators back beneath their prints if the visitor resumes drawing */
+	/** Politely recall autonomous helpers back beneath their prints if visitor starts drawing again */
 	public recallPolitely(): void {
+		if (this.residueTimer !== null) {
+			window.clearTimeout(this.residueTimer);
+			this.residueTimer = null;
+		}
 		if (!this.active) return;
-		this.pendingClear = false;
 		for (const a of this.agents) {
 			if (a.phase === 'working' || a.phase === 'hopping_out' || a.phase === 'peeking') {
 				a.phase = 'returning';
 				a.phaseTime = 0;
 				a.isScrubbing = false;
-				a.tasks = [];
+				a.isMopping = false;
+				a.jobs = [];
 			}
 		}
 	}
 
-	/** Immediate finish (second click on Clear or reduced motion) */
+	/** Instant cleanup (only used for prefers-reduced-motion) */
 	public finishImmediately(): void {
+		if (this.residueTimer !== null) {
+			window.clearTimeout(this.residueTimer);
+			this.residueTimer = null;
+		}
 		this.waxEngine.clear();
+		this.waterEngine?.clearImmediate();
 		this.typeEngine.straightenAll(true);
+		this.pendingResidues = [];
 		this.resetAllPortalsImmediate();
 		this.agents = [];
 		this.active = false;
-		this.pendingClear = false;
 		this.isAutonomousRun = false;
 		this.stopLoop();
 		this.canvas.hidden = true;
@@ -377,6 +522,10 @@ export class GalleryCaretakers {
 	}
 
 	public destroy(): void {
+		if (this.residueTimer !== null) {
+			window.clearTimeout(this.residueTimer);
+			this.residueTimer = null;
+		}
 		window.removeEventListener('resize', this.handleResize);
 		this.resetAllPortalsImmediate();
 		this.stopLoop();
@@ -384,41 +533,93 @@ export class GalleryCaretakers {
 		this.active = false;
 	}
 
-	private orderTasksNearest(tasks: TaskKind[], startX: number, startY: number): TaskKind[] {
-		const remaining = [...tasks];
-		const ordered: TaskKind[] = [];
+	private resolveStrokePt(pt: { dx: number; y: number }): Vec2 {
+		return { x: this.waxEngine.getStageCenterX() + pt.dx, y: pt.y };
+	}
+
+	private getJobAnchor(job: HelperJob): Vec2 {
+		if (job.kind === 'erase_stroke') {
+			return job.points[0] ? this.resolveStrokePt(job.points[0]) : { x: 0, y: 0 };
+		}
+		if (job.kind === 'scrub_residue') {
+			return { x: this.waxEngine.getStageCenterX() + job.dx, y: job.y };
+		}
+		return { x: job.x, y: job.y };
+	}
+
+	private orderJobsNearest(jobs: HelperJob[], startX: number, startY: number): HelperJob[] {
+		const remaining = [...jobs];
+		const ordered: HelperJob[] = [];
 		let cx = startX;
 		let cy = startY;
+
 		while (remaining.length > 0) {
 			let bestIdx = 0;
 			let bestDist = Infinity;
+			let reverseStroke = false;
+
 			for (let i = 0; i < remaining.length; i++) {
-				const d = Math.hypot(remaining[i].x - cx, remaining[i].y - cy);
-				if (d < bestDist) {
-					bestDist = d;
-					bestIdx = i;
+				const j = remaining[i];
+				if (j.kind === 'erase_stroke' && j.points.length > 1) {
+					const first = this.resolveStrokePt(j.points[0]);
+					const last = this.resolveStrokePt(j.points[j.points.length - 1]);
+					const dStart = Math.hypot(first.x - cx, first.y - cy);
+					const dEnd = Math.hypot(last.x - cx, last.y - cy);
+					const dMin = Math.min(dStart, dEnd);
+					if (dMin < bestDist) {
+						bestDist = dMin;
+						bestIdx = i;
+						reverseStroke = dEnd < dStart;
+					}
+				} else {
+					const pt = this.getJobAnchor(j);
+					const d = Math.hypot(pt.x - cx, pt.y - cy);
+					if (d < bestDist) {
+						bestDist = d;
+						bestIdx = i;
+						reverseStroke = false;
+					}
 				}
 			}
-			const next = remaining.splice(bestIdx, 1)[0];
-			if (next.kind === 'erase') {
-				ordered.push({ ...next, pathBreak: bestDist > 110 });
-			} else {
-				ordered.push(next);
+
+			const chosen = remaining.splice(bestIdx, 1)[0];
+			if (chosen.kind === 'erase_stroke' && reverseStroke) {
+				chosen.points.reverse();
 			}
-			cx = next.x;
-			cy = next.y;
+			ordered.push(chosen);
+
+			if (chosen.kind === 'erase_stroke' && chosen.points.length > 0) {
+				const endPt = this.resolveStrokePt(chosen.points[chosen.points.length - 1]);
+				cx = endPt.x;
+				cy = endPt.y;
+			} else {
+				const endPt = this.getJobAnchor(chosen);
+				cx = endPt.x;
+				cy = endPt.y;
+			}
 		}
+
 		return ordered;
 	}
 
-	private measureRouteDistance(tasks: TaskKind[], homeX: number, homeY: number): number {
+	private measureJobsDistance(jobs: HelperJob[], homeX: number, homeY: number): number {
 		let total = 0;
 		let cx = homeX;
 		let cy = homeY;
-		for (const t of tasks) {
-			total += Math.hypot(t.x - cx, t.y - cy);
-			cx = t.x;
-			cy = t.y;
+		for (const j of jobs) {
+			if (j.kind === 'erase_stroke') {
+				for (const raw of j.points) {
+					const pt = this.resolveStrokePt(raw);
+					total += Math.hypot(pt.x - cx, pt.y - cy);
+					cx = pt.x;
+					cy = pt.y;
+				}
+			} else {
+				const pt = this.getJobAnchor(j);
+				total += Math.hypot(pt.x - cx, pt.y - cy);
+				cx = pt.x;
+				cy = pt.y;
+			}
 		}
 		return total + Math.hypot(homeX - cx, homeY - cy) * 0.5;
 	}
@@ -487,16 +688,35 @@ export class GalleryCaretakers {
 		const anyPortalLifted = this.portals.some((p) => p.liftCurrent > 0.008 || p.liftTarget > 0);
 		if (!anyAgentAlive && !anyPortalLifted) {
 			this.resetAllPortalsImmediate();
-			if (this.pendingClear) {
-				this.waxEngine.clear();
-				this.pendingClear = false;
-			}
 			this.agents = [];
 			this.active = false;
 			this.isAutonomousRun = false;
 			this.stopLoop();
 			this.canvas.hidden = true;
+			this.waxEngine.pruneOrphanEraserRecords();
 			this.callbacks?.onComplete?.();
+
+			// Comedic Wave 2: if Wave 1 left stubborn wax smudges behind (or fresh water was poured),
+			// pause 1.15s in quiet museum silence... then send out a tiny detail-inspector!
+			const moreWater = (this.waterEngine?.getWetSpots().length ?? 0) > 0;
+			const moreStrokes = this.waxEngine.getStrokePaths().length > 0;
+			if (this.currentWave === 1 && (this.pendingResidues.length > 0 || moreWater)) {
+				this.residueTimer = window.setTimeout(() => {
+					this.residueTimer = null;
+					if (document.body.classList.contains('is-modal-open')) return;
+					if (this.pendingResidues.length > 0 || (this.waterEngine?.getWetSpots().length ?? 0) > 0) {
+						this.startResidueInspectorWave();
+					}
+				}, 1150);
+			} else if (moreStrokes || moreWater) {
+				// If visitor dumped water or scribbled mid-Wave 2, dispatch again shortly
+				this.residueTimer = window.setTimeout(() => {
+					this.residueTimer = null;
+					if (!document.body.classList.contains('is-modal-open')) {
+						this.startCleanup(true);
+					}
+				}, 1400);
+			}
 			return;
 		}
 
@@ -554,7 +774,6 @@ export class GalleryCaretakers {
 
 	private stepAgents(dt: number): boolean {
 		let alive = false;
-		let anyStillWorking = false;
 
 		for (const a of this.agents) {
 			if (a.phase === 'done') continue;
@@ -569,9 +788,9 @@ export class GalleryCaretakers {
 			if (a.phaseTime < 0) continue;
 
 			if (a.phase === 'peeking') {
-				anyStillWorking = true;
 				a.isWalking = false;
 				a.isScrubbing = false;
+				a.isMopping = false;
 				const dur = a.portal ? 0.28 : 0.2;
 				const p = Math.min(1, a.phaseTime / dur);
 				a.emerge = p * 0.5;
@@ -591,9 +810,9 @@ export class GalleryCaretakers {
 			}
 
 			if (a.phase === 'hopping_out') {
-				anyStillWorking = true;
 				a.isWalking = true;
 				a.isScrubbing = false;
+				a.isMopping = false;
 				const dur = 0.24;
 				const p = Math.min(1, a.phaseTime / dur);
 				a.emerge = 0.5 + p * 0.5;
@@ -613,83 +832,196 @@ export class GalleryCaretakers {
 			}
 
 			if (a.phase === 'working') {
-				anyStillWorking = true;
-				const task = a.tasks[a.taskIndex];
-				if (!task) {
+				const job = a.jobs[a.jobIndex];
+				if (!job) {
 					a.phase = 'returning';
 					a.phaseTime = 0;
 					a.isScrubbing = false;
+					a.isMopping = false;
 					a.isWalking = true;
 					continue;
 				}
 
-				const dx = task.x - a.x;
-				const dy = task.y - a.y;
-				const dist = Math.hypot(dx, dy);
-				if (Math.abs(dx) > 4) {
-					a.facing = dx >= 0 ? 1 : -1;
+				if (job.kind === 'erase_stroke') {
+					a.isMopping = false;
+					const rawPt = job.points[job.pointIndex];
+					if (!rawPt) {
+						// Stroke 100% physically traced & erased — stamp 1 tiny stubborn smudge AFTER
+						// finishing so the same helper never accidentally wipes it on the next frame!
+						if (job.leaveResidue && job.points.length > 0) {
+							const pA = job.points[Math.floor((job.points.length - 1) * 0.42)];
+							const pB = job.points[Math.min(job.points.length - 1, Math.floor((job.points.length - 1) * 0.42) + 1)];
+							const rDx = (pA.dx + pB.dx) * 0.5 + (Math.random() - 0.5) * 6;
+							const rY = (pA.y + pB.y) * 0.5 + (Math.random() - 0.5) * 6;
+							this.waxEngine.stampResidueSmudge(this.waxEngine.getStageCenterX() + rDx, rY, job.pigment);
+							this.pendingResidues.push({ dx: rDx, y: rY, pigment: job.pigment });
+						}
+						this.waxEngine.removeStrokeRecord(job.strokeId);
+						a.jobIndex++;
+						continue;
+					}
+
+					const pt = this.resolveStrokePt(rawPt);
+
+					// Stand slightly below/beside the stroke point so the tiny scrubbing hand lands RIGHT ON the wax!
+					const desiredFootX = pt.x - a.facing * 9;
+					const desiredFootY = pt.y + 13;
+					const dx = desiredFootX - a.x;
+					const dy = desiredFootY - a.y;
+					const dist = Math.hypot(dx, dy);
+
+					if (!job.reachedStart) {
+						if (Math.abs(pt.x - a.x) > 4) a.facing = pt.x >= a.x ? 1 : -1;
+						const step = Math.min(dist, a.walkSpeed * dt);
+						if (dist > 10) {
+							a.x += (dx / dist) * step;
+							a.y += (dy / dist) * step;
+							a.isWalking = true;
+							a.isScrubbing = false;
+							a.stridePhase += dt * 16.5;
+						} else {
+							job.reachedStart = true;
+							job.lastEraseX = pt.x;
+							job.lastEraseY = pt.y;
+							this.waxEngine.eraseBrushAt(pt.x, pt.y, 26, true);
+							this.callbacks?.onScrubTick?.();
+							job.pointIndex = Math.min(job.points.length, 1);
+						}
+					} else {
+						// Continuously trace along EVERY segment of the stroke — erasing right under their hand!
+						if (Math.abs(pt.x - a.x) > 3) a.facing = pt.x >= a.x ? 1 : -1;
+						a.isScrubbing = true;
+						a.scrubPhase += dt * 30;
+
+						const step = Math.min(dist, a.scrubSpeed * dt);
+						if (dist > 0.5) {
+							a.x += (dx / dist) * step;
+							a.y += (dy / dist) * step;
+							a.isWalking = dist > 4;
+							a.stridePhase += dt * 16;
+						}
+
+						const handX = a.x + a.facing * 9;
+						const handY = a.y - 13;
+						const lx = job.lastEraseX ?? handX;
+						const ly = job.lastEraseY ?? handY;
+						this.waxEngine.eraseSegment(lx, ly, handX, handY, 26);
+						this.waxEngine.eraseBrushAt(handX, handY, 25, true);
+						job.lastEraseX = handX;
+						job.lastEraseY = handY;
+						this.callbacks?.onScrubTick?.();
+
+						if (dist <= 10) {
+							this.waxEngine.eraseSegment(lx, ly, pt.x, pt.y, 26);
+							this.waxEngine.eraseBrushAt(pt.x, pt.y, 26, true);
+							job.lastEraseX = pt.x;
+							job.lastEraseY = pt.y;
+							job.pointIndex++;
+						}
+					}
+					continue;
 				}
 
-				if (task.kind === 'erase') {
-					const speed = task.pathBreak ? a.moveSpeed * 1.25 : a.moveSpeed;
-					if (dist > 16) {
-						const step = Math.min(dist, speed * dt);
-						const prevX = a.x;
-						const prevY = a.y;
+				if (job.kind === 'scrub_residue') {
+					a.isMopping = false;
+					const spotX = this.waxEngine.getStageCenterX() + job.dx;
+					const desiredFootX = spotX - a.facing * 9;
+					const desiredFootY = job.y + 13;
+					const dx = desiredFootX - a.x;
+					const dy = desiredFootY - a.y;
+					const dist = Math.hypot(dx, dy);
+
+					if (dist > 10 && job.holdTime === 0) {
+						if (Math.abs(spotX - a.x) > 3) a.facing = spotX >= a.x ? 1 : -1;
+						const step = Math.min(dist, a.walkSpeed * dt);
 						a.x += (dx / dist) * step;
 						a.y += (dy / dist) * step;
 						a.isWalking = true;
+						a.isScrubbing = false;
 						a.stridePhase += dt * 16.5;
-
-						if (!task.pathBreak) {
-							a.isScrubbing = true;
-							a.scrubPhase += dt * 28;
-							const armX = a.x + a.facing * 11 + Math.cos(a.scrubPhase) * 4;
-							const armY = a.y - 12 + Math.sin(a.scrubPhase * 1.4) * 3;
-							this.waxEngine.eraseBrushAt(armX, armY, 30);
-							this.waxEngine.eraseBrushAt((prevX + a.x) * 0.5, (prevY + a.y) * 0.5 - 8, 28);
-							this.callbacks?.onScrubTick?.();
-						} else {
-							a.isScrubbing = false;
-						}
 					} else {
+						// Vigorous thorough circular cloth polish right on the stubborn residue smear!
 						a.isWalking = false;
 						a.isScrubbing = true;
-						a.scrubPhase += dt * 32;
-						a.scrubHold += dt;
-						const sx = task.x + Math.cos(a.scrubPhase) * 6;
-						const sy = task.y + Math.sin(a.scrubPhase * 1.3) * 5;
-						this.waxEngine.eraseBrushAt(sx, sy, 32);
+						a.scrubPhase += dt * 36;
+						job.holdTime += dt;
+						const sx = spotX + Math.cos(a.scrubPhase) * 5;
+						const sy = job.y + Math.sin(a.scrubPhase * 1.3) * 4;
+						this.waxEngine.eraseBrushAt(sx, sy, 28, true);
 						this.callbacks?.onScrubTick?.();
-						if (a.scrubHold >= 0.045) {
-							a.scrubHold = 0;
-							a.taskIndex++;
+						if (job.holdTime >= 0.24) {
+							this.waxEngine.eraseBrushAt(spotX, job.y, 32, true);
+							a.jobIndex++;
 						}
 					}
-				} else {
-					// Walk up beside knocked word and nudge it straight with both hands
+					continue;
+				}
+
+				if (job.kind === 'mop_water') {
 					a.isScrubbing = false;
-					const targetX = task.x - a.facing * 18;
-					const targetY = task.y + 12;
+					const desiredFootX = job.x - a.facing * 10;
+					const desiredFootY = job.y + 12;
+					const dx = desiredFootX - a.x;
+					const dy = desiredFootY - a.y;
+					const dist = Math.hypot(dx, dy);
+
+					if (dist > 14 && job.holdTime === 0) {
+						if (Math.abs(job.x - a.x) > 3) a.facing = job.x >= a.x ? 1 : -1;
+						const step = Math.min(dist, a.walkSpeed * dt);
+						a.x += (dx / dist) * step;
+						a.y += (dy / dist) * step;
+						a.isWalking = true;
+						a.isMopping = false;
+						a.stridePhase += dt * 17;
+					} else {
+						// Blot and mop up the wet puddle & drip trails live right beneath their towel!
+						a.isWalking = false;
+						a.isMopping = true;
+						a.scrubPhase += dt * 30;
+						job.holdTime += dt;
+						const mx = job.x + Math.cos(a.scrubPhase) * Math.min(12, job.radius * 0.35);
+						const my = job.y + Math.sin(a.scrubPhase * 1.4) * Math.min(9, job.radius * 0.28);
+						if (job.lastMopX !== null && job.lastMopY !== null) {
+							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, mx, my, Math.max(26, job.radius * 0.85));
+						}
+						this.waterEngine?.mopAt(mx, my, Math.max(28, job.radius * 0.95));
+						job.lastMopX = mx;
+						job.lastMopY = my;
+						this.callbacks?.onMopTick?.();
+						if (job.holdTime >= 0.16) {
+							this.waterEngine?.mopAt(job.x, job.y, Math.max(32, job.radius * 1.15));
+							this.waterEngine?.removeWetSpot(job.spotId);
+							a.jobIndex++;
+						}
+					}
+					continue;
+				}
+
+				if (job.kind === 'straighten') {
+					a.isScrubbing = false;
+					a.isMopping = false;
+					const targetX = job.x - a.facing * 18;
+					const targetY = job.y + 12;
 					const wdx = targetX - a.x;
 					const wdy = targetY - a.y;
 					const wDist = Math.hypot(wdx, wdy);
 
 					if (wDist > 14 && a.shoveTimer === 0) {
+						if (Math.abs(job.x - a.x) > 3) a.facing = job.x >= a.x ? 1 : -1;
 						a.isWalking = true;
-						const step = Math.min(wDist, Math.max(380, a.moveSpeed * 1.2) * dt);
+						const step = Math.min(wDist, Math.max(380, a.walkSpeed * 1.15) * dt);
 						a.x += (wdx / wDist) * step;
 						a.y += (wdy / wDist) * step;
 						a.stridePhase += dt * 16.5;
 					} else {
 						a.isWalking = false;
 						if (a.shoveTimer === 0) {
-							this.typeEngine.straightenWord(task.wordId);
+							this.typeEngine.straightenWord(job.wordId);
 						}
 						a.shoveTimer += dt;
 						if (a.shoveTimer >= 0.24) {
 							a.shoveTimer = 0;
-							a.taskIndex++;
+							a.jobIndex++;
 						}
 					}
 				}
@@ -698,6 +1030,7 @@ export class GalleryCaretakers {
 
 			if (a.phase === 'returning') {
 				a.isScrubbing = false;
+				a.isMopping = false;
 				a.isWalking = true;
 				if (a.portal) {
 					a.portal.liftTarget = 1;
@@ -710,7 +1043,7 @@ export class GalleryCaretakers {
 				if (Math.abs(dx) > 3) a.facing = dx >= 0 ? 1 : -1;
 
 				if (dist > 12) {
-					const step = Math.min(dist, Math.max(420, a.moveSpeed * 1.25) * dt);
+					const step = Math.min(dist, Math.max(420, a.walkSpeed * 1.2) * dt);
 					a.x += (dx / dist) * step;
 					a.y += (dy / dist) * step;
 					a.stridePhase += dt * 17.5;
@@ -743,11 +1076,6 @@ export class GalleryCaretakers {
 			}
 		}
 
-		if (!anyStillWorking && this.pendingClear) {
-			this.waxEngine.clear();
-			this.pendingClear = false;
-		}
-
 		return alive;
 	}
 
@@ -762,7 +1090,6 @@ export class GalleryCaretakers {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
 
-		// Sort back-to-front by Y so tiny people occlude each other naturally
 		const visible = this.agents
 			.filter((a) => a.phase !== 'done' && a.phaseTime >= 0)
 			.sort((a, b) => a.y - b.y);
@@ -773,8 +1100,6 @@ export class GalleryCaretakers {
 			if (cx < -64 || cx > this.viewW + 64 || cy < -64 || cy > this.viewH + 64) continue;
 
 			ctx.save();
-
-			// Clip cleanly along the lifted photograph's bottom edge while emerging/tucking
 			if (a.portal && (a.phase === 'peeking' || a.phase === 'hopping_out' || a.phase === 'tucking')) {
 				const rect = a.portal.el.getBoundingClientRect();
 				const clipTop = rect.bottom - 4;
@@ -790,11 +1115,6 @@ export class GalleryCaretakers {
 		ctx.restore();
 	}
 
-	/**
-	 * Computes real 2-joint articulated human kinematics (hips, knees, ankles,
-	 * torso lean, shoulders, elbows, hands, and head) shared by BOTH the
-	 * projected gallery cast shadow and the foreground miniature preparator.
-	 */
 	private computePose(a: CaretakerAgent): ArticulatedPose {
 		const f = a.facing;
 		const crouch = Math.max(0, 1 - a.emerge) * 4.5;
@@ -802,9 +1122,10 @@ export class GalleryCaretakers {
 		const strideCos = a.isWalking ? Math.cos(a.stridePhase) : 1;
 		const walkBob = a.isWalking ? Math.abs(stride) * 1.45 : 0;
 		const shove = a.shoveTimer > 0 ? Math.sin((a.shoveTimer / 0.24) * Math.PI) : 0;
+		const working = a.isScrubbing || a.isMopping;
 
 		const torsoAngle =
-			(a.isScrubbing ? 0.24 : a.isWalking ? 0.11 : 0.04) * f +
+			(working ? 0.24 : a.isWalking ? 0.11 : 0.04) * f +
 			shove * 0.22 * f +
 			crouch * 0.06 * f;
 
@@ -817,17 +1138,15 @@ export class GalleryCaretakers {
 			y: hip.y - Math.cos(torsoAngle) * torsoLen,
 		};
 
-		const headTilt = a.isScrubbing ? 0.22 * f : shove * 0.1 * f;
+		const headTilt = working ? 0.22 * f : shove * 0.1 * f;
 		const head: Vec2 = {
 			x: shoulder.x + Math.sin(torsoAngle + headTilt * 0.5) * 4.8,
 			y: shoulder.y - Math.cos(torsoAngle + headTilt * 0.5) * 4.8,
 		};
 
-		// Articulated 2-segment legs (upper thigh + lower shin)
 		const solveLeg = (phaseSign: number): { knee: Vec2; foot: Vec2; grounded: number } => {
 			if (!a.isWalking) {
-				// Planted balanced stance when scrubbing or shoving typography
-				const stanceSpread = a.isScrubbing || shove > 0 ? 3.2 : 1.8;
+				const stanceSpread = working || shove > 0 ? 3.2 : 1.8;
 				const footX = phaseSign * stanceSpread * f;
 				const kneeX = hip.x + footX * 0.55 + f * (crouch * 0.5 + 0.8);
 				const kneeY = hip.y + (0 - hip.y) * 0.48 + crouch * 0.25;
@@ -840,7 +1159,7 @@ export class GalleryCaretakers {
 
 			const legPhase = a.stridePhase + (phaseSign < 0 ? Math.PI : 0);
 			const swing = Math.sin(legPhase);
-			const lift = Math.max(0, Math.cos(legPhase)); // foot lifts off floor during forward pass
+			const lift = Math.max(0, Math.cos(legPhase));
 			const thighAngle = swing * 0.48 * f + 0.06 * f;
 			const kneeBend = (0.14 + lift * 0.56 + crouch * 0.08) * f;
 			const thighLen = 8.1;
@@ -863,26 +1182,23 @@ export class GalleryCaretakers {
 		const frontLeg = solveLeg(1);
 		const backLeg = solveLeg(-1);
 
-		// Articulated 2-segment arms
 		let frontElbow: Vec2;
 		let frontHand: Vec2;
 		let backElbow: Vec2;
 		let backHand: Vec2;
 
 		if (shove > 0) {
-			// Purposeful two-handed push straightening a crooked letterpress word
 			const reach = 9.5 + shove * 4.5;
 			frontElbow = { x: shoulder.x + f * (reach * 0.52), y: shoulder.y + 1.8 };
 			frontHand = { x: shoulder.x + f * reach, y: shoulder.y - 0.6 - shove * 1.4 };
 			backElbow = { x: shoulder.x + f * (reach * 0.46), y: shoulder.y + 2.8 };
 			backHand = { x: shoulder.x + f * (reach * 0.92), y: shoulder.y + 0.4 - shove * 1.2 };
-		} else if (a.isScrubbing) {
-			// Active brisk scrubbing arc with front arm; back arm counter-balances
-			const sx = Math.cos(a.scrubPhase) * 3.8;
-			const sy = Math.sin(a.scrubPhase * 1.4) * 2.2;
+		} else if (working) {
+			const sx = Math.cos(a.scrubPhase) * (a.isMopping ? 4.8 : 3.8);
+			const sy = Math.sin(a.scrubPhase * 1.4) * (a.isMopping ? 2.8 : 2.2);
 			frontHand = {
 				x: shoulder.x + f * 9.8 + sx,
-				y: shoulder.y + 6.4 + sy,
+				y: shoulder.y + (a.isMopping ? 10.5 : 6.4) + sy,
 			};
 			frontElbow = {
 				x: (shoulder.x + frontHand.x) * 0.5 - f * 1.4,
@@ -891,7 +1207,6 @@ export class GalleryCaretakers {
 			backElbow = { x: shoulder.x - f * 2.6, y: shoulder.y + 4.8 };
 			backHand = { x: shoulder.x - f * 4.2, y: shoulder.y + 9.2 };
 		} else {
-			// Natural opposite-arm counter-swing during brisk walk (holding eraser/cloth ready)
 			const armSwing = a.isWalking ? -stride * 0.45 : 0;
 			const frontUpperAngle = (0.34 + armSwing * 0.5) * f;
 			frontElbow = {
@@ -933,15 +1248,8 @@ export class GalleryCaretakers {
 		};
 	}
 
-	/**
-	 * Draws a realistic projected directional cast shadow of the articulated figure
-	 * angled down-right onto the alabaster page (matching the top-left gallery lighting
-	 * of the rusted nail & hanging crayon box), plus tight shoe contact occlusion.
-	 */
 	private drawPersonShadow(ctx: CanvasRenderingContext2D, pose: ArticulatedPose, scale: number, emerge: number): void {
 		const alphaScale = Math.max(0.25, emerge);
-
-		// 1. Projected directional silhouette shadow on the paper plane (soft outer + crisp core)
 		const passes = [
 			{ alpha: 0.085 * alphaScale, extraW: 1.5, offX: 0.8, offY: 1.0 },
 			{ alpha: 0.135 * alphaScale, extraW: 0, offX: 0, offY: 0.4 },
@@ -949,7 +1257,6 @@ export class GalleryCaretakers {
 
 		for (const pass of passes) {
 			ctx.save();
-			// Shear right (+0.62) & flatten vertically (0.34) for authentic gallery spotlight shadow
 			ctx.transform(1, 0, 0.62, 0.34, pass.offX * scale, (1.1 + pass.offY) * scale);
 			ctx.scale(scale, scale);
 			ctx.strokeStyle = `rgba(17, 15, 13, ${pass.alpha.toFixed(3)})`;
@@ -957,7 +1264,6 @@ export class GalleryCaretakers {
 			ctx.lineCap = 'round';
 			ctx.lineJoin = 'round';
 
-			// Legs
 			ctx.lineWidth = 2.7 + pass.extraW;
 			ctx.beginPath();
 			ctx.moveTo(pose.hip.x, pose.hip.y);
@@ -968,14 +1274,12 @@ export class GalleryCaretakers {
 			ctx.lineTo(pose.frontFoot.x, pose.frontFoot.y);
 			ctx.stroke();
 
-			// Torso
 			ctx.lineWidth = 5.4 + pass.extraW;
 			ctx.beginPath();
 			ctx.moveTo(pose.hip.x, pose.hip.y + 1.5);
 			ctx.lineTo(pose.shoulder.x, pose.shoulder.y);
 			ctx.stroke();
 
-			// Arms
 			ctx.lineWidth = 2.0 + pass.extraW * 0.7;
 			ctx.beginPath();
 			ctx.moveTo(pose.shoulder.x, pose.shoulder.y + 1);
@@ -986,14 +1290,12 @@ export class GalleryCaretakers {
 			ctx.lineTo(pose.frontHand.x, pose.frontHand.y);
 			ctx.stroke();
 
-			// Head
 			ctx.beginPath();
 			ctx.ellipse(pose.head.x, pose.head.y, 2.9 + pass.extraW * 0.4, 3.2 + pass.extraW * 0.4, 0, 0, Math.PI * 2);
 			ctx.fill();
 			ctx.restore();
 		}
 
-		// 2. Tight dark ambient-occlusion contact shadows directly beneath each grounded shoe
 		ctx.save();
 		ctx.scale(scale, scale);
 		const shoes = [
@@ -1010,11 +1312,6 @@ export class GalleryCaretakers {
 		ctx.restore();
 	}
 
-	/**
-	 * Renders an articulated miniature gallery preparator (~36px tall) with
-	 * directional cast shadow, realistic human proportions, studio workwear,
-	 * articulated limbs, and miniature gum eraser or folded archival cloth.
-	 */
 	private drawMiniaturePerson(ctx: CanvasRenderingContext2D, a: CaretakerAgent, cx: number, cy: number): void {
 		const s = a.scale;
 		const f = a.facing;
@@ -1024,15 +1321,13 @@ export class GalleryCaretakers {
 		ctx.save();
 		ctx.translate(cx, cy);
 
-		// 1. Directional gallery cast shadow + shoe contact occlusion
 		this.drawPersonShadow(ctx, pose, s, a.emerge);
 
-		// 2. Foreground miniature articulated human
 		ctx.scale(s, s);
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
 
-		// Back arm (slightly darker for 3D depth separation)
+		// Back arm
 		ctx.strokeStyle = w.coatShade;
 		ctx.lineWidth = 2.05;
 		ctx.beginPath();
@@ -1066,12 +1361,11 @@ export class GalleryCaretakers {
 		ctx.stroke();
 		this.drawShoe(ctx, pose.frontFoot.x, pose.frontFoot.y, f, '#1F1D1A');
 
-		// Tailored studio coat / work jacket torso
+		// Studio coat torso
 		ctx.save();
 		ctx.translate(pose.hip.x, pose.hip.y);
 		ctx.rotate(pose.torsoAngle);
 
-		// Coat silhouette (slightly wider at shoulders, subtle tailored flare at hem)
 		ctx.beginPath();
 		ctx.moveTo(-2.7, -12.4);
 		ctx.quadraticCurveTo(0, -13.4, 2.7, -12.4);
@@ -1084,7 +1378,6 @@ export class GalleryCaretakers {
 		ctx.lineWidth = 0.6;
 		ctx.stroke();
 
-		// Subtle back-side shadow fold on the studio coat for crisp readability on light alabaster
 		ctx.beginPath();
 		ctx.moveTo(-f * 2.5, -12.1);
 		ctx.lineTo(-f * 3.1, 1.3);
@@ -1096,7 +1389,6 @@ export class GalleryCaretakers {
 		ctx.fill();
 		ctx.globalAlpha = 1;
 
-		// Optional unbleached canvas studio apron (Preparator B)
 		if (w.hasApron) {
 			ctx.fillStyle = '#E4DFD3';
 			ctx.beginPath();
@@ -1112,7 +1404,7 @@ export class GalleryCaretakers {
 		}
 		ctx.restore();
 
-		// Neck & sculpted human head
+		// Neck & head
 		ctx.strokeStyle = w.skin;
 		ctx.lineWidth = 1.65;
 		ctx.beginPath();
@@ -1124,7 +1416,6 @@ export class GalleryCaretakers {
 		ctx.translate(pose.head.x, pose.head.y);
 		ctx.rotate(pose.headTilt);
 
-		// Head shape
 		ctx.beginPath();
 		ctx.ellipse(0, 0, 2.75, 3.15, 0, 0, Math.PI * 2);
 		ctx.fillStyle = w.skin;
@@ -1133,7 +1424,6 @@ export class GalleryCaretakers {
 		ctx.lineWidth = 0.5;
 		ctx.stroke();
 
-		// Hair silhouette (cropped, neat bun, or tousled editorial cut)
 		ctx.fillStyle = w.hair;
 		ctx.beginPath();
 		ctx.arc(-f * 0.35, -0.55, 2.85, Math.PI * 0.92, Math.PI * 2.12);
@@ -1141,7 +1431,6 @@ export class GalleryCaretakers {
 		ctx.closePath();
 		ctx.fill();
 
-		// Back hairline taper
 		ctx.beginPath();
 		ctx.ellipse(-f * 1.75, -0.1, 1.35, 2.15, f * 0.15, 0, Math.PI * 2);
 		ctx.fill();
@@ -1157,17 +1446,18 @@ export class GalleryCaretakers {
 		}
 		ctx.restore();
 
-		// Miniature gum eraser or folded archival cloth held in front hand
+		// Tool in hand: oversized folded towel when mopping water, folded cloth, or miniature gum eraser
 		if (a.shoveTimer === 0) {
 			ctx.save();
 			ctx.translate(pose.frontHand.x, pose.frontHand.y);
-			if (w.carryingCloth) {
-				ctx.rotate(f * 0.22 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.3 : 0));
-				ctx.fillStyle = '#F2EFE6';
-				ctx.strokeStyle = 'rgba(32, 29, 24, 0.42)';
+			if (a.isMopping || w.carryingCloth) {
+				const towelScale = a.isMopping ? 1.35 : 1.0;
+				ctx.rotate(f * 0.22 + (a.isScrubbing || a.isMopping ? Math.sin(a.scrubPhase) * 0.3 : 0));
+				ctx.fillStyle = a.isMopping ? '#DCD8CA' : '#F2EFE6';
+				ctx.strokeStyle = 'rgba(32, 29, 24, 0.44)';
 				ctx.lineWidth = 0.65;
 				ctx.beginPath();
-				ctx.roundRect(-3.2, -2.2, 6.4, 4.4, 1.1);
+				ctx.roundRect(-3.4 * towelScale, -2.3 * towelScale, 6.8 * towelScale, 4.6 * towelScale, 1.2);
 				ctx.fill();
 				ctx.stroke();
 			} else {
@@ -1185,7 +1475,7 @@ export class GalleryCaretakers {
 			ctx.restore();
 		}
 
-		// Front arm (rendered in front of torso for clean layering)
+		// Front arm
 		ctx.strokeStyle = w.coat;
 		ctx.lineWidth = 2.25;
 		ctx.beginPath();
@@ -1194,7 +1484,6 @@ export class GalleryCaretakers {
 		ctx.lineTo(pose.frontHand.x, pose.frontHand.y);
 		ctx.stroke();
 
-		// Subtle crisp edge line on light coat sleeve so it pops cleanly on alabaster paper
 		ctx.strokeStyle = 'rgba(20, 19, 17, 0.24)';
 		ctx.lineWidth = 0.55;
 		ctx.stroke();
