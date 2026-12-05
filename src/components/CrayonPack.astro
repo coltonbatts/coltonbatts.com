@@ -1532,24 +1532,24 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}
 			if (reducedMql.matches) return;
 
-			const heavyMess =
-				engine.getTotalDrawnPoints() >= 48 ||
-				engine.getStrokeCount() >= 4 ||
-				typeEngine.getDisplacedCount() >= 3;
-			if (!heavyMess) return;
+			const hasMessToTidy =
+				engine.getTotalDrawnPoints() >= 14 ||
+				engine.getStrokeCount() >= 2 ||
+				typeEngine.getDisplacedCount() >= 1;
+			if (!hasMessToTidy) return;
 
 			idleCaretakerTimer = window.setTimeout(() => {
 				idleCaretakerTimer = null;
 				if (document.body.classList.contains('is-modal-open')) return;
 				if (caretakers.isActive() || heldStickId !== null || engine.isExternalStrokeActive()) return;
-				const stillHeavy =
-					engine.getTotalDrawnPoints() >= 48 ||
-					engine.getStrokeCount() >= 4 ||
-					typeEngine.getDisplacedCount() >= 3;
-				if (stillHeavy) {
+				const stillMessy =
+					engine.getTotalDrawnPoints() >= 14 ||
+					engine.getStrokeCount() >= 2 ||
+					typeEngine.getDisplacedCount() >= 1;
+				if (stillMessy) {
 					caretakers.startCleanup(true);
 				}
-			}, 12000);
+			}, 4200);
 		}
 
 		let nailDetachedAt = 0;

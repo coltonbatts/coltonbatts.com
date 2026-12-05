@@ -26,24 +26,57 @@ interface PrintPortal {
 	figure: HTMLElement;
 	liftCurrent: number;
 	liftTarget: number;
-	tiltSide: number; // -1 left bias, 1 right bias
+	tiltSide: number;
 	activeCount: number;
 	liftedSoundPlayed: boolean;
 }
 
-interface CaretakerAgent {
-	id: number;
-	portal: PrintPortal | null; // null = slips from left/right alabaster margin
-	marginSide: -1 | 1;
-	homeX: number; // document X
-	homeY: number; // document Y (exact bottom edge of print or margin anchor)
+interface Wardrobe {
+	coat: string;
+	coatShade: string;
+	trousers: string;
+	trousersBack: string;
+	skin: string;
+	hair: string;
+	hairStyle: 'cropped' | 'bun' | 'tousled';
+	hasApron: boolean;
+	carryingCloth: boolean;
+}
+
+interface Vec2 {
 	x: number;
 	y: number;
-	vx: number;
-	vy: number;
+}
+
+interface ArticulatedPose {
+	hip: Vec2;
+	shoulder: Vec2;
+	head: Vec2;
+	headTilt: number;
+	torsoAngle: number;
+	backKnee: Vec2;
+	backFoot: Vec2;
+	frontKnee: Vec2;
+	frontFoot: Vec2;
+	backElbow: Vec2;
+	backHand: Vec2;
+	frontElbow: Vec2;
+	frontHand: Vec2;
+	footBackGrounded: number;
+	footFrontGrounded: number;
+}
+
+interface CaretakerAgent {
+	id: number;
+	wardrobe: Wardrobe;
+	portal: PrintPortal | null;
+	marginSide: -1 | 1;
+	homeX: number;
+	homeY: number;
+	x: number;
+	y: number;
 	facing: -1 | 1;
 	scale: number;
-	height: number;
 	phase: AgentPhase;
 	phaseTime: number;
 	stridePhase: number;
@@ -51,23 +84,58 @@ interface CaretakerAgent {
 	scrubHold: number;
 	shoveTimer: number;
 	isScrubbing: boolean;
-	carryingCloth: boolean;
+	isWalking: boolean;
 	tasks: TaskKind[];
 	taskIndex: number;
-	/** Calibrated movement speed (px/s) so any mess cleans up briskly in ~3.5–7.5s */
 	moveSpeed: number;
-	/** Smooth vertical emergence factor [0 = tucked behind print, 1 = fully out on page] */
 	emerge: number;
 }
 
 const PRINT_SELECTORS = '.lux-hero__plate-btn, .lux-print__trigger';
 
+// Editorial museum-preparator palettes matched to alabaster (#F7F6F2) & obsidian ink (#111110)
+const WARDROBES: readonly Wardrobe[] = [
+	{
+		coat: '#EAE5DA',
+		coatShade: '#CCC5B6',
+		trousers: '#1E1D1B',
+		trousersBack: '#121110',
+		skin: '#DFBFA6',
+		hair: '#1E1B18',
+		hairStyle: 'cropped',
+		hasApron: false,
+		carryingCloth: false,
+	},
+	{
+		coat: '#302F2C',
+		coatShade: '#1D1C1A',
+		trousers: '#191816',
+		trousersBack: '#100F0E',
+		skin: '#C89F82',
+		hair: '#1A1715',
+		hairStyle: 'bun',
+		hasApron: true,
+		carryingCloth: true,
+	},
+	{
+		coat: '#736A5C',
+		coatShade: '#544C41',
+		trousers: '#1F1E1C',
+		trousersBack: '#131211',
+		skin: '#D6B398',
+		hair: '#2B2019',
+		hairStyle: 'tousled',
+		hasApron: false,
+		carryingCloth: false,
+	},
+];
+
 /**
- * Miniature draped-linen gallery caretakers (echoing the cloth silhouettes in
- * Suburban Gothic & 365 / 256) that peel up the bottom edge of the nearest
- * mounted photograph in 3D perspective, emerge onto the alabaster page, scrub
- * wax marks away live through WaxPaperEngine, nudge knocked typography back
- * straight, and slip quietly back underneath as the print settles flat.
+ * Miniature articulated gallery preparators (tiny scale-model humans with
+ * real walking kinematics, scrubbing arms, two-handed type straightening, and
+ * directional gallery cast shadows) that lift the bottom edge of the nearest
+ * mounted photograph in 3D perspective, emerge onto the alabaster page, clean
+ * up wax strokes & knocked lettering, and slip quietly back underneath.
  *
  * Consumes 0% CPU when idle.
  */
@@ -134,8 +202,8 @@ export class GalleryCaretakers {
 	}
 
 	/**
-	 * Dispatch 1–3 draped-linen caretakers from beneath the closest mounted photograph(s)
-	 * (or alabaster margins) to live-scrub wax strokes and straighten crooked words.
+	 * Dispatch 1–3 tiny articulated gallery preparators from beneath the closest
+	 * mounted photograph(s) (or alabaster margins) to scrub wax & straighten words.
 	 */
 	public startCleanup(autonomous = false): boolean {
 		const paths = this.waxEngine.getStrokePaths();
@@ -152,13 +220,11 @@ export class GalleryCaretakers {
 			return true;
 		}
 
-		// If already running, ignore duplicate autonomous trigger; manual trigger can finish immediately via caller
 		if (this.active) return true;
 
 		this.isAutonomousRun = autonomous;
 		this.pendingClear = hasWax;
 
-		// Gather wax erase waypoints, prioritizing strokes near the current viewport first
 		const viewCenterY = window.scrollY + window.innerHeight * 0.5;
 		const sortedPaths = [...paths].sort((a, b) => {
 			const da = Math.abs((a.minY + a.maxY) * 0.5 - viewCenterY);
@@ -167,7 +233,6 @@ export class GalleryCaretakers {
 		});
 
 		const allTasks: TaskKind[] = [];
-		// Cap total sampled points so even chaotic multi-crayon explosions stay snappy (~4–7s)
 		let totalPts = 0;
 		for (const p of sortedPaths) totalPts += p.points.length;
 		const stride = totalPts > 42 ? Math.ceil(totalPts / 42) : 1;
@@ -193,13 +258,10 @@ export class GalleryCaretakers {
 			return true;
 		}
 
-		// Choose 1–3 caretakers depending on mess volume
 		const mobile = window.innerWidth <= 768;
 		const desiredCount =
-			allTasks.length >= 20 ? (mobile ? 2 : 3) : allTasks.length >= 8 ? 2 : 1;
+			allTasks.length >= 18 ? (mobile ? 2 : 3) : allTasks.length >= 7 ? 2 : 1;
 
-		// Partition tasks spatially into horizontal bands, then order each band with a greedy
-		// nearest-neighbor tour so caretakers scrub coherently instead of zig-zagging across the page
 		const buckets: TaskKind[][] = Array.from({ length: desiredCount }, () => []);
 		const byY = [...allTasks].sort((a, b) => a.y - b.y || a.x - b.x);
 		const chunkSize = Math.ceil(byY.length / desiredCount);
@@ -208,7 +270,6 @@ export class GalleryCaretakers {
 			if (slice.length > 0) buckets[i] = slice;
 		}
 
-		// Reset portals & spawn agents
 		this.agents = [];
 		for (const p of this.portals) {
 			p.activeCount = 0;
@@ -225,8 +286,7 @@ export class GalleryCaretakers {
 			const centroidY = tasks.reduce((s, t) => s + t.y, 0) / tasks.length;
 
 			const portal = this.findNearestPortal(centroidX, centroidY);
-			const scale = mobile ? 0.86 : 0.96 + (i % 2) * 0.08;
-			const height = 34 * scale;
+			const scale = mobile ? 0.88 : 1.0 + (i % 2) * 0.06;
 
 			let homeX: number;
 			let homeY: number;
@@ -236,48 +296,42 @@ export class GalleryCaretakers {
 				const rect = portal.el.getBoundingClientRect();
 				const docLeft = rect.left + window.scrollX;
 				const docBottom = rect.bottom + window.scrollY;
-				// Emerge near the bottom corner biased toward the mess
-				const cornerBias = centroidX >= docLeft + rect.width * 0.5 ? 0.72 + (i % 2) * 0.1 : 0.28 - (i % 2) * 0.08;
+				const cornerBias = centroidX >= docLeft + rect.width * 0.5 ? 0.72 + (i % 2) * 0.09 : 0.28 - (i % 2) * 0.07;
 				homeX = docLeft + rect.width * Math.max(0.16, Math.min(0.84, cornerBias));
 				homeY = docBottom;
 				portal.activeCount++;
 				portal.liftTarget = 1;
 				portal.tiltSide = cornerBias >= 0.5 ? 1 : -1;
 			} else {
-				// Slip quietly in from the nearest alabaster page margin
 				marginSide = centroidX < docW * 0.5 ? -1 : 1;
-				homeX = marginSide === -1 ? -22 : docW + 22;
+				homeX = marginSide === -1 ? -24 : docW + 24;
 				homeY = Math.max(120, centroidY);
 			}
 
-			// Order this caretaker's waypoints by nearest-neighbor from home so movement feels purposeful
 			const orderedTasks = this.orderTasksNearest(tasks, homeX, homeY);
 			const routeDist = this.measureRouteDistance(orderedTasks, homeX, homeY);
-			// Target ~4.2–6.2s of active scrubbing even for sprawling multi-crayon messes
-			const targetWorkSec = Math.min(6.0, Math.max(2.6, 2.2 + orderedTasks.length * 0.14));
+			const targetWorkSec = Math.min(5.6, Math.max(2.4, 2.0 + orderedTasks.length * 0.13));
 			const moveSpeed = Math.max(300, Math.min(680, routeDist / targetWorkSec));
 
 			this.agents.push({
 				id: this.nextAgentId++,
+				wardrobe: WARDROBES[(i + this.nextAgentId) % WARDROBES.length],
 				portal,
 				marginSide,
 				homeX,
 				homeY,
 				x: homeX,
-				y: homeY - (portal ? 8 : 0),
-				vx: 0,
-				vy: 0,
+				y: homeY - (portal ? 6 : 0),
 				facing: centroidX >= homeX ? 1 : -1,
 				scale,
-				height,
 				phase: 'peeking',
-				phaseTime: -i * 0.16, // gentle stagger so they peek out one beat apart
+				phaseTime: -i * 0.15,
 				stridePhase: Math.random() * Math.PI * 2,
 				scrubPhase: 0,
 				scrubHold: 0,
 				shoveTimer: 0,
 				isScrubbing: false,
-				carryingCloth: i % 2 === 1,
+				isWalking: false,
 				tasks: orderedTasks,
 				taskIndex: 0,
 				moveSpeed,
@@ -294,7 +348,7 @@ export class GalleryCaretakers {
 		return true;
 	}
 
-	/** Politely recall autonomous caretakers back beneath their prints if the user starts drawing again */
+	/** Politely recall autonomous preparators back beneath their prints if the visitor resumes drawing */
 	public recallPolitely(): void {
 		if (!this.active) return;
 		this.pendingClear = false;
@@ -308,7 +362,7 @@ export class GalleryCaretakers {
 		}
 	}
 
-	/** Immediate finish (double-clicking Clear or reduced motion) */
+	/** Immediate finish (second click on Clear or reduced motion) */
 	public finishImmediately(): void {
 		this.waxEngine.clear();
 		this.typeEngine.straightenAll(true);
@@ -346,7 +400,6 @@ export class GalleryCaretakers {
 				}
 			}
 			const next = remaining.splice(bestIdx, 1)[0];
-			// Mark long jumps between separate streaks as pathBreak so caretakers trot briskly between patches
 			if (next.kind === 'erase') {
 				ordered.push({ ...next, pathBreak: bestDist > 110 });
 			} else {
@@ -384,7 +437,6 @@ export class GalleryCaretakers {
 				best = p;
 			}
 		}
-		// Only emerge from a print if it's reasonably close (~1100px); otherwise slip in from the margin
 		return best && bestDist < 1150 ? best : null;
 	}
 
@@ -396,7 +448,7 @@ export class GalleryCaretakers {
 	private configureCanvas(): void {
 		const w = document.documentElement.clientWidth || window.innerWidth;
 		const h = window.innerHeight;
-		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const dpr = Math.min(window.devicePixelRatio || 1, 3);
 		if (w === this.viewW && h === this.viewH && dpr === this.dpr) return;
 		this.viewW = w;
 		this.viewH = h;
@@ -454,7 +506,7 @@ export class GalleryCaretakers {
 	private stepPortals(dt: number): void {
 		for (const p of this.portals) {
 			const prev = p.liftCurrent;
-			const speed = p.liftTarget > p.liftCurrent ? 6.5 : 5.2;
+			const speed = p.liftTarget > p.liftCurrent ? 7.5 : 5.4;
 			p.liftCurrent += (p.liftTarget - p.liftCurrent) * Math.min(1, dt * speed);
 			if (Math.abs(p.liftTarget - p.liftCurrent) < 0.005) {
 				p.liftCurrent = p.liftTarget;
@@ -471,7 +523,7 @@ export class GalleryCaretakers {
 			if (p.liftCurrent > 0.005) {
 				p.figure.classList.add('is-print-peeling');
 				p.el.classList.add('is-peeled');
-				const rx = p.liftCurrent * 9.5; // bottom edge curls outward & upward
+				const rx = p.liftCurrent * 9.5;
 				const ry = p.liftCurrent * -2.2 * p.tiltSide;
 				const liftY = -p.liftCurrent * 6.5;
 				p.el.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) translateY(${liftY.toFixed(2)}px)`;
@@ -508,23 +560,24 @@ export class GalleryCaretakers {
 			if (a.phase === 'done') continue;
 			alive = true;
 
-			// Refresh portal bottom anchor in case layout shifted
 			if (a.portal) {
 				const r = a.portal.el.getBoundingClientRect();
 				a.homeY = r.bottom + window.scrollY;
 			}
 
 			a.phaseTime += dt;
-			if (a.phaseTime < 0) continue; // staggered start delay
+			if (a.phaseTime < 0) continue;
 
 			if (a.phase === 'peeking') {
 				anyStillWorking = true;
-				const dur = a.portal ? 0.36 : 0.24;
+				a.isWalking = false;
+				a.isScrubbing = false;
+				const dur = a.portal ? 0.28 : 0.2;
 				const p = Math.min(1, a.phaseTime / dur);
-				a.emerge = p * 0.48;
+				a.emerge = p * 0.5;
 				if (a.portal) {
 					a.x = a.homeX;
-					a.y = a.homeY - 6 + p * 12;
+					a.y = a.homeY - 6 + p * 14;
 				} else {
 					const inset = a.marginSide === -1 ? 18 : -18;
 					a.x = a.homeX + inset * p;
@@ -539,16 +592,18 @@ export class GalleryCaretakers {
 
 			if (a.phase === 'hopping_out') {
 				anyStillWorking = true;
-				const dur = 0.28;
+				a.isWalking = true;
+				a.isScrubbing = false;
+				const dur = 0.24;
 				const p = Math.min(1, a.phaseTime / dur);
-				a.emerge = 0.48 + p * 0.52;
+				a.emerge = 0.5 + p * 0.5;
 				if (a.portal) {
-					a.y = a.homeY + 6 + p * 24 - Math.sin(p * Math.PI) * 7;
+					a.y = a.homeY + 8 + p * 24 - Math.sin(p * Math.PI) * 6;
 				} else {
 					const inset = a.marginSide === -1 ? 44 : -44;
 					a.x = a.homeX + inset * (0.4 + p * 0.6);
 				}
-				a.stridePhase += dt * 15;
+				a.stridePhase += dt * 16;
 				if (p >= 1) {
 					a.emerge = 1;
 					a.phase = 'working';
@@ -564,6 +619,7 @@ export class GalleryCaretakers {
 					a.phase = 'returning';
 					a.phaseTime = 0;
 					a.isScrubbing = false;
+					a.isWalking = true;
 					continue;
 				}
 
@@ -582,22 +638,22 @@ export class GalleryCaretakers {
 						const prevY = a.y;
 						a.x += (dx / dist) * step;
 						a.y += (dy / dist) * step;
-						a.stridePhase += dt * 17;
+						a.isWalking = true;
+						a.stridePhase += dt * 16.5;
 
 						if (!task.pathBreak) {
 							a.isScrubbing = true;
 							a.scrubPhase += dt * 28;
-							// Scrub smoothly along the continuous wax path beneath the caretaker's arm!
-							const armX = a.x + a.facing * 9 + Math.cos(a.scrubPhase) * 4;
-							const armY = a.y - 7 + Math.sin(a.scrubPhase * 1.4) * 3;
+							const armX = a.x + a.facing * 11 + Math.cos(a.scrubPhase) * 4;
+							const armY = a.y - 12 + Math.sin(a.scrubPhase * 1.4) * 3;
 							this.waxEngine.eraseBrushAt(armX, armY, 30);
-							this.waxEngine.eraseBrushAt((prevX + a.x) * 0.5, (prevY + a.y) * 0.5 - 5, 28);
+							this.waxEngine.eraseBrushAt((prevX + a.x) * 0.5, (prevY + a.y) * 0.5 - 8, 28);
 							this.callbacks?.onScrubTick?.();
 						} else {
 							a.isScrubbing = false;
 						}
 					} else {
-						// Brief vigorous circular scrub right on the spot before advancing
+						a.isWalking = false;
 						a.isScrubbing = true;
 						a.scrubPhase += dt * 32;
 						a.scrubHold += dt;
@@ -605,31 +661,33 @@ export class GalleryCaretakers {
 						const sy = task.y + Math.sin(a.scrubPhase * 1.3) * 5;
 						this.waxEngine.eraseBrushAt(sx, sy, 32);
 						this.callbacks?.onScrubTick?.();
-						if (a.scrubHold >= 0.042) {
+						if (a.scrubHold >= 0.045) {
 							a.scrubHold = 0;
 							a.taskIndex++;
 						}
 					}
 				} else {
-					// Straighten a knocked monograph word
+					// Walk up beside knocked word and nudge it straight with both hands
 					a.isScrubbing = false;
 					const targetX = task.x - a.facing * 18;
-					const targetY = task.y + 8;
+					const targetY = task.y + 12;
 					const wdx = targetX - a.x;
 					const wdy = targetY - a.y;
 					const wDist = Math.hypot(wdx, wdy);
 
 					if (wDist > 14 && a.shoveTimer === 0) {
+						a.isWalking = true;
 						const step = Math.min(wDist, Math.max(380, a.moveSpeed * 1.2) * dt);
 						a.x += (wdx / wDist) * step;
 						a.y += (wdy / wDist) * step;
-						a.stridePhase += dt * 17;
+						a.stridePhase += dt * 16.5;
 					} else {
+						a.isWalking = false;
 						if (a.shoveTimer === 0) {
 							this.typeEngine.straightenWord(task.wordId);
 						}
 						a.shoveTimer += dt;
-						if (a.shoveTimer >= 0.2) {
+						if (a.shoveTimer >= 0.24) {
 							a.shoveTimer = 0;
 							a.taskIndex++;
 						}
@@ -640,7 +698,7 @@ export class GalleryCaretakers {
 
 			if (a.phase === 'returning') {
 				a.isScrubbing = false;
-				// Refresh portal lift while returning so it stays open to receive the caretaker
+				a.isWalking = true;
 				if (a.portal) {
 					a.portal.liftTarget = 1;
 				}
@@ -655,7 +713,7 @@ export class GalleryCaretakers {
 					const step = Math.min(dist, Math.max(420, a.moveSpeed * 1.25) * dt);
 					a.x += (dx / dist) * step;
 					a.y += (dy / dist) * step;
-					a.stridePhase += dt * 18;
+					a.stridePhase += dt * 17.5;
 				} else {
 					a.phase = 'tucking';
 					a.phaseTime = 0;
@@ -664,7 +722,8 @@ export class GalleryCaretakers {
 			}
 
 			if (a.phase === 'tucking') {
-				const dur = 0.3;
+				a.isWalking = false;
+				const dur = 0.26;
 				const p = Math.min(1, a.phaseTime / dur);
 				a.emerge = 1 - p;
 				if (a.portal) {
@@ -684,7 +743,6 @@ export class GalleryCaretakers {
 			}
 		}
 
-		// Once every agent has finished scrubbing/straightening and entered return/tuck, clear remaining wax history cleanly
 		if (!anyStillWorking && this.pendingClear) {
 			this.waxEngine.clear();
 			this.pendingClear = false;
@@ -704,18 +762,19 @@ export class GalleryCaretakers {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
 
-		for (const a of this.agents) {
-			if (a.phase === 'done' || a.phaseTime < 0) continue;
+		// Sort back-to-front by Y so tiny people occlude each other naturally
+		const visible = this.agents
+			.filter((a) => a.phase !== 'done' && a.phaseTime >= 0)
+			.sort((a, b) => a.y - b.y);
 
+		for (const a of visible) {
 			const cx = a.x - sx;
 			const cy = a.y - sy;
-			// Skip agents currently scrolled well outside viewport
-			if (cx < -60 || cx > this.viewW + 60 || cy < -60 || cy > this.viewH + 60) continue;
+			if (cx < -64 || cx > this.viewW + 64 || cy < -64 || cy > this.viewH + 64) continue;
 
 			ctx.save();
 
-			// Clip cleanly along the lifted photograph's bottom edge while peeking/hopping/tucking
-			// so the figure authentically emerges from UNDERNEATH the mounted print!
+			// Clip cleanly along the lifted photograph's bottom edge while emerging/tucking
 			if (a.portal && (a.phase === 'peeking' || a.phase === 'hopping_out' || a.phase === 'tucking')) {
 				const rect = a.portal.el.getBoundingClientRect();
 				const clipTop = rect.bottom - 4;
@@ -724,7 +783,7 @@ export class GalleryCaretakers {
 				ctx.clip();
 			}
 
-			this.drawDrapedCaretaker(ctx, a, cx, cy);
+			this.drawMiniaturePerson(ctx, a, cx, cy);
 			ctx.restore();
 		}
 
@@ -732,143 +791,426 @@ export class GalleryCaretakers {
 	}
 
 	/**
-	 * Renders a miniature sculptural draped-linen gallery figure directly inspired by
-	 * Colton's Suburban Gothic & 365 / 256 photography: pale cool-linen cloth folds,
-	 * charcoal pleats, grounded gallery shadow, subtle foot patter, and miniature
-	 * gum eraser / studio cloth scrubbing motion.
+	 * Computes real 2-joint articulated human kinematics (hips, knees, ankles,
+	 * torso lean, shoulders, elbows, hands, and head) shared by BOTH the
+	 * projected gallery cast shadow and the foreground miniature preparator.
 	 */
-	private drawDrapedCaretaker(ctx: CanvasRenderingContext2D, a: CaretakerAgent, cx: number, cy: number): void {
-		const s = a.scale;
-		const h = a.height;
-		const w = 15.5 * s;
-		const walkBob = a.phase === 'working' || a.phase === 'returning' || a.phase === 'hopping_out'
-			? Math.abs(Math.sin(a.stridePhase)) * 2.2 * s
-			: 0;
-		const shoveLean = a.shoveTimer > 0 ? Math.sin((a.shoveTimer / 0.24) * Math.PI) * 0.18 * a.facing : 0;
-		const strideLean = (a.isScrubbing ? 0.11 : 0.06) * a.facing + shoveLean;
-		const sway = Math.sin(a.stridePhase) * 1.1 * s;
+	private computePose(a: CaretakerAgent): ArticulatedPose {
+		const f = a.facing;
+		const crouch = Math.max(0, 1 - a.emerge) * 4.5;
+		const stride = a.isWalking ? Math.sin(a.stridePhase) : 0;
+		const strideCos = a.isWalking ? Math.cos(a.stridePhase) : 1;
+		const walkBob = a.isWalking ? Math.abs(stride) * 1.45 : 0;
+		const shove = a.shoveTimer > 0 ? Math.sin((a.shoveTimer / 0.24) * Math.PI) : 0;
 
-		// Grounded contact shadow on alabaster paper
-		const shadowAlpha = 0.22 * Math.max(0.25, a.emerge);
-		ctx.save();
-		ctx.beginPath();
-		ctx.ellipse(cx + 1.5 * s, cy + 1.2 * s, w * 0.62, 3.2 * s, 0, 0, Math.PI * 2);
-		ctx.fillStyle = `rgba(17, 15, 13, ${shadowAlpha.toFixed(3)})`;
-		ctx.fill();
-		ctx.restore();
+		const torsoAngle =
+			(a.isScrubbing ? 0.24 : a.isWalking ? 0.11 : 0.04) * f +
+			shove * 0.22 * f +
+			crouch * 0.06 * f;
 
-		ctx.save();
-		ctx.translate(cx, cy - walkBob);
-		ctx.rotate(strideLean);
+		const hipY = -15.5 + crouch * 0.65 - walkBob;
+		const hip: Vec2 = { x: 0, y: hipY };
 
-		// Tiny dark shoes peeking subtly beneath the linen hem during stride
-		const footL = Math.sin(a.stridePhase) * 2.4 * s;
-		const footR = -footL;
-		ctx.fillStyle = '#1E1D1B';
-		ctx.beginPath();
-		ctx.ellipse(-2.8 * s + footL * 0.5, -0.8 * s + Math.max(0, footL * 0.2), 2.1 * s, 1.25 * s, 0, 0, Math.PI * 2);
-		ctx.ellipse(2.8 * s + footR * 0.5, -0.8 * s + Math.max(0, footR * 0.2), 2.1 * s, 1.25 * s, 0, 0, Math.PI * 2);
-		ctx.fill();
+		const torsoLen = 12.2 - crouch * 0.22;
+		const shoulder: Vec2 = {
+			x: hip.x + Math.sin(torsoAngle) * torsoLen,
+			y: hip.y - Math.cos(torsoAngle) * torsoLen,
+		};
 
-		// Draped cloth outer silhouette (tall sculptural hood tapering to pleated hem)
-		const hemY = -2.2 * s;
-		const headY = -h;
-		const hemL = -w * 0.54 + sway * 0.4;
-		const hemR = w * 0.54 + sway * 0.4;
+		const headTilt = a.isScrubbing ? 0.22 * f : shove * 0.1 * f;
+		const head: Vec2 = {
+			x: shoulder.x + Math.sin(torsoAngle + headTilt * 0.5) * 4.8,
+			y: shoulder.y - Math.cos(torsoAngle + headTilt * 0.5) * 4.8,
+		};
 
-		const clothGrad = ctx.createLinearGradient(-w * 0.5, headY, w * 0.55, hemY);
-		clothGrad.addColorStop(0, '#F5F4EE');
-		clothGrad.addColorStop(0.35, '#E4E3DC');
-		clothGrad.addColorStop(0.72, '#C8C9C3');
-		clothGrad.addColorStop(1, '#989B96');
+		// Articulated 2-segment legs (upper thigh + lower shin)
+		const solveLeg = (phaseSign: number): { knee: Vec2; foot: Vec2; grounded: number } => {
+			if (!a.isWalking) {
+				// Planted balanced stance when scrubbing or shoving typography
+				const stanceSpread = a.isScrubbing || shove > 0 ? 3.2 : 1.8;
+				const footX = phaseSign * stanceSpread * f;
+				const kneeX = hip.x + footX * 0.55 + f * (crouch * 0.5 + 0.8);
+				const kneeY = hip.y + (0 - hip.y) * 0.48 + crouch * 0.25;
+				return {
+					knee: { x: kneeX, y: kneeY },
+					foot: { x: footX, y: 0 },
+					grounded: 1,
+				};
+			}
 
-		ctx.beginPath();
-		ctx.moveTo(0, headY);
-		// Right draped slope
-		ctx.bezierCurveTo(w * 0.34, headY + h * 0.14, w * 0.48, headY + h * 0.56, hemR, hemY);
-		// Organic scalloped cloth hem (3 soft pleats)
-		ctx.quadraticCurveTo(w * 0.26 + sway * 0.35, hemY + 2.3 * s, w * 0.06 + sway * 0.2, hemY - 0.5 * s);
-		ctx.quadraticCurveTo(-w * 0.14 + sway * 0.25, hemY + 2.4 * s, -w * 0.34 + sway * 0.3, hemY - 0.4 * s);
-		ctx.quadraticCurveTo(-w * 0.44 + sway * 0.35, hemY + 1.4 * s, hemL, hemY);
-		// Left draped slope back to crown
-		ctx.bezierCurveTo(-w * 0.46, headY + h * 0.54, -w * 0.32, headY + h * 0.14, 0, headY);
-		ctx.closePath();
+			const legPhase = a.stridePhase + (phaseSign < 0 ? Math.PI : 0);
+			const swing = Math.sin(legPhase);
+			const lift = Math.max(0, Math.cos(legPhase)); // foot lifts off floor during forward pass
+			const thighAngle = swing * 0.48 * f + 0.06 * f;
+			const kneeBend = (0.14 + lift * 0.56 + crouch * 0.08) * f;
+			const thighLen = 8.1;
+			const shinLen = 7.9;
 
-		ctx.fillStyle = clothGrad;
-		ctx.fill();
-		ctx.strokeStyle = 'rgba(28, 28, 26, 0.42)';
-		ctx.lineWidth = 0.85 * s;
-		ctx.stroke();
+			const knee: Vec2 = {
+				x: hip.x + Math.sin(thighAngle) * thighLen,
+				y: hip.y + Math.cos(thighAngle) * thighLen,
+			};
+			const shinAngle = thighAngle - kneeBend;
+			const footRawY = knee.y + Math.cos(shinAngle) * shinLen;
+			const foot: Vec2 = {
+				x: knee.x + Math.sin(shinAngle) * shinLen,
+				y: Math.min(0, footRawY - lift * 1.4),
+			};
+			const grounded = Math.max(0, 1 - Math.abs(foot.y) / 3.2);
+			return { knee, foot, grounded };
+		};
 
-		// Sculptural vertical cloth drape folds (echoing 365/256 sheet pleats)
-		const folds = [
-			{ x0: -0.6 * s, x1: -2.8 * s + sway * 0.25, alpha: 0.24, width: 1.05 * s },
-			{ x0: 1.2 * s, x1: 1.8 * s + sway * 0.22, alpha: 0.3, width: 1.15 * s },
-			{ x0: 2.6 * s, x1: 5.0 * s + sway * 0.3, alpha: 0.2, width: 0.9 * s },
-		];
-		ctx.lineCap = 'round';
-		for (const f of folds) {
-			ctx.beginPath();
-			ctx.moveTo(f.x0, headY + h * 0.18);
-			ctx.quadraticCurveTo((f.x0 + f.x1) * 0.52, headY + h * 0.58, f.x1, hemY - 0.8 * s);
-			ctx.strokeStyle = `rgba(54, 58, 56, ${f.alpha})`;
-			ctx.lineWidth = f.width;
-			ctx.stroke();
-		}
+		const frontLeg = solveLeg(1);
+		const backLeg = solveLeg(-1);
 
-		// Soft pale highlight ridge along the sunlit side of the linen drape
-		ctx.beginPath();
-		ctx.moveTo(-1.1 * s, headY + h * 0.12);
-		ctx.quadraticCurveTo(-2.9 * s, headY + h * 0.52, -4.2 * s + sway * 0.2, hemY - 2.0 * s);
-		ctx.strokeStyle = 'rgba(255, 255, 250, 0.65)';
-		ctx.lineWidth = 1.1 * s;
-		ctx.stroke();
+		// Articulated 2-segment arms
+		let frontElbow: Vec2;
+		let frontHand: Vec2;
+		let backElbow: Vec2;
+		let backHand: Vec2;
 
-		// Miniature gum eraser or folded studio cloth held out from the side fold
-		const scrubX = a.isScrubbing ? Math.cos(a.scrubPhase) * 3.8 * s : 0;
-		const scrubY = a.isScrubbing ? Math.sin(a.scrubPhase * 1.4) * 2.2 * s : 0;
-		const handX = a.facing * (w * 0.42 + (a.shoveTimer > 0 ? 3.5 * s : 0)) + scrubX;
-		const handY = -h * 0.36 + scrubY;
-
-		// Subtle cloth-draped sleeve fold reaching toward eraser
-		ctx.beginPath();
-		ctx.moveTo(a.facing * w * 0.22, -h * 0.46);
-		ctx.quadraticCurveTo(a.facing * w * 0.38, -h * 0.38, handX, handY);
-		ctx.strokeStyle = 'rgba(130, 132, 126, 0.55)';
-		ctx.lineWidth = 2.0 * s;
-		ctx.stroke();
-
-		if (a.carryingCloth) {
-			// Folded tiny studio polishing cloth
-			ctx.save();
-			ctx.translate(handX, handY);
-			ctx.rotate(a.facing * 0.25 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.28 : 0));
-			ctx.fillStyle = '#EFECE2';
-			ctx.strokeStyle = 'rgba(36, 33, 28, 0.42)';
-			ctx.lineWidth = 0.75 * s;
-			ctx.beginPath();
-			ctx.roundRect(-3.6 * s, -2.6 * s, 7.2 * s, 5.2 * s, 1.3 * s);
-			ctx.fill();
-			ctx.stroke();
-			ctx.restore();
+		if (shove > 0) {
+			// Purposeful two-handed push straightening a crooked letterpress word
+			const reach = 9.5 + shove * 4.5;
+			frontElbow = { x: shoulder.x + f * (reach * 0.52), y: shoulder.y + 1.8 };
+			frontHand = { x: shoulder.x + f * reach, y: shoulder.y - 0.6 - shove * 1.4 };
+			backElbow = { x: shoulder.x + f * (reach * 0.46), y: shoulder.y + 2.8 };
+			backHand = { x: shoulder.x + f * (reach * 0.92), y: shoulder.y + 0.4 - shove * 1.2 };
+		} else if (a.isScrubbing) {
+			// Active brisk scrubbing arc with front arm; back arm counter-balances
+			const sx = Math.cos(a.scrubPhase) * 3.8;
+			const sy = Math.sin(a.scrubPhase * 1.4) * 2.2;
+			frontHand = {
+				x: shoulder.x + f * 9.8 + sx,
+				y: shoulder.y + 6.4 + sy,
+			};
+			frontElbow = {
+				x: (shoulder.x + frontHand.x) * 0.5 - f * 1.4,
+				y: (shoulder.y + frontHand.y) * 0.5 + 1.8,
+			};
+			backElbow = { x: shoulder.x - f * 2.6, y: shoulder.y + 4.8 };
+			backHand = { x: shoulder.x - f * 4.2, y: shoulder.y + 9.2 };
 		} else {
-			// Miniature pink-taupe gum eraser with paper cuff (matching the box's Gum Eraser!)
+			// Natural opposite-arm counter-swing during brisk walk (holding eraser/cloth ready)
+			const armSwing = a.isWalking ? -stride * 0.45 : 0;
+			const frontUpperAngle = (0.34 + armSwing * 0.5) * f;
+			frontElbow = {
+				x: shoulder.x + Math.sin(frontUpperAngle) * 5.6,
+				y: shoulder.y + Math.cos(frontUpperAngle) * 5.6,
+			};
+			frontHand = {
+				x: frontElbow.x + f * (4.2 + strideCos * 0.4),
+				y: frontElbow.y + 2.2,
+			};
+
+			const backUpperAngle = (-0.24 - armSwing * 0.85) * f;
+			backElbow = {
+				x: shoulder.x + Math.sin(backUpperAngle) * 5.4,
+				y: shoulder.y + Math.cos(backUpperAngle) * 5.4,
+			};
+			backHand = {
+				x: backElbow.x + Math.sin(backUpperAngle + 0.25 * f) * 4.8,
+				y: backElbow.y + Math.cos(backUpperAngle + 0.25 * f) * 4.8,
+			};
+		}
+
+		return {
+			hip,
+			shoulder,
+			head,
+			headTilt,
+			torsoAngle,
+			backKnee: backLeg.knee,
+			backFoot: backLeg.foot,
+			frontKnee: frontLeg.knee,
+			frontFoot: frontLeg.foot,
+			backElbow,
+			backHand,
+			frontElbow,
+			frontHand,
+			footBackGrounded: backLeg.grounded,
+			footFrontGrounded: frontLeg.grounded,
+		};
+	}
+
+	/**
+	 * Draws a realistic projected directional cast shadow of the articulated figure
+	 * angled down-right onto the alabaster page (matching the top-left gallery lighting
+	 * of the rusted nail & hanging crayon box), plus tight shoe contact occlusion.
+	 */
+	private drawPersonShadow(ctx: CanvasRenderingContext2D, pose: ArticulatedPose, scale: number, emerge: number): void {
+		const alphaScale = Math.max(0.25, emerge);
+
+		// 1. Projected directional silhouette shadow on the paper plane (soft outer + crisp core)
+		const passes = [
+			{ alpha: 0.085 * alphaScale, extraW: 1.5, offX: 0.8, offY: 1.0 },
+			{ alpha: 0.135 * alphaScale, extraW: 0, offX: 0, offY: 0.4 },
+		];
+
+		for (const pass of passes) {
 			ctx.save();
-			ctx.translate(handX, handY);
-			ctx.rotate(a.facing * -0.45 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.32 : 0));
-			ctx.fillStyle = '#E6CFC4';
-			ctx.strokeStyle = 'rgba(28, 26, 24, 0.5)';
-			ctx.lineWidth = 0.75 * s;
+			// Shear right (+0.62) & flatten vertically (0.34) for authentic gallery spotlight shadow
+			ctx.transform(1, 0, 0.62, 0.34, pass.offX * scale, (1.1 + pass.offY) * scale);
+			ctx.scale(scale, scale);
+			ctx.strokeStyle = `rgba(17, 15, 13, ${pass.alpha.toFixed(3)})`;
+			ctx.fillStyle = `rgba(17, 15, 13, ${pass.alpha.toFixed(3)})`;
+			ctx.lineCap = 'round';
+			ctx.lineJoin = 'round';
+
+			// Legs
+			ctx.lineWidth = 2.7 + pass.extraW;
 			ctx.beginPath();
-			ctx.roundRect(-2.4 * s, -4.4 * s, 4.8 * s, 8.8 * s, 1.1 * s);
-			ctx.fill();
+			ctx.moveTo(pose.hip.x, pose.hip.y);
+			ctx.lineTo(pose.backKnee.x, pose.backKnee.y);
+			ctx.lineTo(pose.backFoot.x, pose.backFoot.y);
+			ctx.moveTo(pose.hip.x, pose.hip.y);
+			ctx.lineTo(pose.frontKnee.x, pose.frontKnee.y);
+			ctx.lineTo(pose.frontFoot.x, pose.frontFoot.y);
 			ctx.stroke();
-			// Paper sleeve band
-			ctx.fillStyle = '#F4F1EA';
-			ctx.fillRect(-2.2 * s, -0.8 * s, 4.4 * s, 4.2 * s);
+
+			// Torso
+			ctx.lineWidth = 5.4 + pass.extraW;
+			ctx.beginPath();
+			ctx.moveTo(pose.hip.x, pose.hip.y + 1.5);
+			ctx.lineTo(pose.shoulder.x, pose.shoulder.y);
+			ctx.stroke();
+
+			// Arms
+			ctx.lineWidth = 2.0 + pass.extraW * 0.7;
+			ctx.beginPath();
+			ctx.moveTo(pose.shoulder.x, pose.shoulder.y + 1);
+			ctx.lineTo(pose.backElbow.x, pose.backElbow.y);
+			ctx.lineTo(pose.backHand.x, pose.backHand.y);
+			ctx.moveTo(pose.shoulder.x, pose.shoulder.y + 1);
+			ctx.lineTo(pose.frontElbow.x, pose.frontElbow.y);
+			ctx.lineTo(pose.frontHand.x, pose.frontHand.y);
+			ctx.stroke();
+
+			// Head
+			ctx.beginPath();
+			ctx.ellipse(pose.head.x, pose.head.y, 2.9 + pass.extraW * 0.4, 3.2 + pass.extraW * 0.4, 0, 0, Math.PI * 2);
+			ctx.fill();
 			ctx.restore();
 		}
 
+		// 2. Tight dark ambient-occlusion contact shadows directly beneath each grounded shoe
+		ctx.save();
+		ctx.scale(scale, scale);
+		const shoes = [
+			{ pt: pose.backFoot, g: pose.footBackGrounded },
+			{ pt: pose.frontFoot, g: pose.footFrontGrounded },
+		];
+		for (const sh of shoes) {
+			if (sh.g <= 0.05) continue;
+			ctx.beginPath();
+			ctx.ellipse(sh.pt.x + 0.6, 0.9, 2.6 * sh.g + 0.6, 1.05, 0, 0, Math.PI * 2);
+			ctx.fillStyle = `rgba(17, 15, 13, ${(0.26 * sh.g * alphaScale).toFixed(3)})`;
+			ctx.fill();
+		}
 		ctx.restore();
+	}
+
+	/**
+	 * Renders an articulated miniature gallery preparator (~36px tall) with
+	 * directional cast shadow, realistic human proportions, studio workwear,
+	 * articulated limbs, and miniature gum eraser or folded archival cloth.
+	 */
+	private drawMiniaturePerson(ctx: CanvasRenderingContext2D, a: CaretakerAgent, cx: number, cy: number): void {
+		const s = a.scale;
+		const f = a.facing;
+		const w = a.wardrobe;
+		const pose = this.computePose(a);
+
+		ctx.save();
+		ctx.translate(cx, cy);
+
+		// 1. Directional gallery cast shadow + shoe contact occlusion
+		this.drawPersonShadow(ctx, pose, s, a.emerge);
+
+		// 2. Foreground miniature articulated human
+		ctx.scale(s, s);
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+
+		// Back arm (slightly darker for 3D depth separation)
+		ctx.strokeStyle = w.coatShade;
+		ctx.lineWidth = 2.05;
+		ctx.beginPath();
+		ctx.moveTo(pose.shoulder.x - f * 0.6, pose.shoulder.y + 1.2);
+		ctx.lineTo(pose.backElbow.x, pose.backElbow.y);
+		ctx.lineTo(pose.backHand.x, pose.backHand.y);
+		ctx.stroke();
+
+		ctx.fillStyle = w.skin;
+		ctx.beginPath();
+		ctx.arc(pose.backHand.x, pose.backHand.y, 1.15, 0, Math.PI * 2);
+		ctx.fill();
+
+		// Back leg & shoe
+		ctx.strokeStyle = w.trousersBack;
+		ctx.lineWidth = 2.65;
+		ctx.beginPath();
+		ctx.moveTo(pose.hip.x - f * 0.4, pose.hip.y);
+		ctx.lineTo(pose.backKnee.x, pose.backKnee.y);
+		ctx.lineTo(pose.backFoot.x, pose.backFoot.y - 0.8);
+		ctx.stroke();
+		this.drawShoe(ctx, pose.backFoot.x, pose.backFoot.y, f, '#151412');
+
+		// Front leg & shoe
+		ctx.strokeStyle = w.trousers;
+		ctx.lineWidth = 2.75;
+		ctx.beginPath();
+		ctx.moveTo(pose.hip.x + f * 0.4, pose.hip.y);
+		ctx.lineTo(pose.frontKnee.x, pose.frontKnee.y);
+		ctx.lineTo(pose.frontFoot.x, pose.frontFoot.y - 0.8);
+		ctx.stroke();
+		this.drawShoe(ctx, pose.frontFoot.x, pose.frontFoot.y, f, '#1F1D1A');
+
+		// Tailored studio coat / work jacket torso
+		ctx.save();
+		ctx.translate(pose.hip.x, pose.hip.y);
+		ctx.rotate(pose.torsoAngle);
+
+		// Coat silhouette (slightly wider at shoulders, subtle tailored flare at hem)
+		ctx.beginPath();
+		ctx.moveTo(-2.7, -12.4);
+		ctx.quadraticCurveTo(0, -13.4, 2.7, -12.4);
+		ctx.lineTo(3.4, 1.4);
+		ctx.quadraticCurveTo(0, 2.2, -3.4, 1.4);
+		ctx.closePath();
+		ctx.fillStyle = w.coat;
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(17, 17, 16, 0.28)';
+		ctx.lineWidth = 0.6;
+		ctx.stroke();
+
+		// Subtle back-side shadow fold on the studio coat for crisp readability on light alabaster
+		ctx.beginPath();
+		ctx.moveTo(-f * 2.5, -12.1);
+		ctx.lineTo(-f * 3.1, 1.3);
+		ctx.lineTo(-f * 0.6, 1.5);
+		ctx.lineTo(-f * 0.4, -12.3);
+		ctx.closePath();
+		ctx.fillStyle = w.coatShade;
+		ctx.globalAlpha = 0.42;
+		ctx.fill();
+		ctx.globalAlpha = 1;
+
+		// Optional unbleached canvas studio apron (Preparator B)
+		if (w.hasApron) {
+			ctx.fillStyle = '#E4DFD3';
+			ctx.beginPath();
+			ctx.moveTo(f * 0.2, -9.2);
+			ctx.lineTo(f * 2.9, -9.0);
+			ctx.lineTo(f * 3.2, 2.8);
+			ctx.lineTo(-f * 0.5, 2.6);
+			ctx.closePath();
+			ctx.fill();
+			ctx.strokeStyle = 'rgba(24, 22, 18, 0.28)';
+			ctx.lineWidth = 0.5;
+			ctx.stroke();
+		}
+		ctx.restore();
+
+		// Neck & sculpted human head
+		ctx.strokeStyle = w.skin;
+		ctx.lineWidth = 1.65;
+		ctx.beginPath();
+		ctx.moveTo(pose.shoulder.x, pose.shoulder.y - 0.5);
+		ctx.lineTo(pose.head.x, pose.head.y + 2.2);
+		ctx.stroke();
+
+		ctx.save();
+		ctx.translate(pose.head.x, pose.head.y);
+		ctx.rotate(pose.headTilt);
+
+		// Head shape
+		ctx.beginPath();
+		ctx.ellipse(0, 0, 2.75, 3.15, 0, 0, Math.PI * 2);
+		ctx.fillStyle = w.skin;
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(24, 20, 16, 0.24)';
+		ctx.lineWidth = 0.5;
+		ctx.stroke();
+
+		// Hair silhouette (cropped, neat bun, or tousled editorial cut)
+		ctx.fillStyle = w.hair;
+		ctx.beginPath();
+		ctx.arc(-f * 0.35, -0.55, 2.85, Math.PI * 0.92, Math.PI * 2.12);
+		ctx.quadraticCurveTo(f * 1.4, -2.1, -f * 2.4, 0.7);
+		ctx.closePath();
+		ctx.fill();
+
+		// Back hairline taper
+		ctx.beginPath();
+		ctx.ellipse(-f * 1.75, -0.1, 1.35, 2.15, f * 0.15, 0, Math.PI * 2);
+		ctx.fill();
+
+		if (w.hairStyle === 'bun') {
+			ctx.beginPath();
+			ctx.arc(-f * 3.15, -1.05, 1.35, 0, Math.PI * 2);
+			ctx.fill();
+		} else if (w.hairStyle === 'tousled') {
+			ctx.beginPath();
+			ctx.arc(f * 0.85, -2.55, 1.15, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		ctx.restore();
+
+		// Miniature gum eraser or folded archival cloth held in front hand
+		if (a.shoveTimer === 0) {
+			ctx.save();
+			ctx.translate(pose.frontHand.x, pose.frontHand.y);
+			if (w.carryingCloth) {
+				ctx.rotate(f * 0.22 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.3 : 0));
+				ctx.fillStyle = '#F2EFE6';
+				ctx.strokeStyle = 'rgba(32, 29, 24, 0.42)';
+				ctx.lineWidth = 0.65;
+				ctx.beginPath();
+				ctx.roundRect(-3.2, -2.2, 6.4, 4.4, 1.1);
+				ctx.fill();
+				ctx.stroke();
+			} else {
+				ctx.rotate(f * -0.4 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.34 : 0));
+				ctx.fillStyle = '#E6CFC4';
+				ctx.strokeStyle = 'rgba(28, 25, 22, 0.48)';
+				ctx.lineWidth = 0.65;
+				ctx.beginPath();
+				ctx.roundRect(-2.0, -3.9, 4.0, 7.8, 0.9);
+				ctx.fill();
+				ctx.stroke();
+				ctx.fillStyle = '#F4F1EA';
+				ctx.fillRect(-1.85, -0.7, 3.7, 3.6);
+			}
+			ctx.restore();
+		}
+
+		// Front arm (rendered in front of torso for clean layering)
+		ctx.strokeStyle = w.coat;
+		ctx.lineWidth = 2.25;
+		ctx.beginPath();
+		ctx.moveTo(pose.shoulder.x + f * 0.5, pose.shoulder.y + 1.1);
+		ctx.lineTo(pose.frontElbow.x, pose.frontElbow.y);
+		ctx.lineTo(pose.frontHand.x, pose.frontHand.y);
+		ctx.stroke();
+
+		// Subtle crisp edge line on light coat sleeve so it pops cleanly on alabaster paper
+		ctx.strokeStyle = 'rgba(20, 19, 17, 0.24)';
+		ctx.lineWidth = 0.55;
+		ctx.stroke();
+
+		ctx.fillStyle = w.skin;
+		ctx.beginPath();
+		ctx.arc(pose.frontHand.x, pose.frontHand.y, 1.2, 0, Math.PI * 2);
+		ctx.fill();
+
+		ctx.restore();
+	}
+
+	private drawShoe(ctx: CanvasRenderingContext2D, x: number, y: number, facing: -1 | 1, color: string): void {
+		ctx.fillStyle = color;
+		ctx.beginPath();
+		ctx.ellipse(x + facing * 0.9, y - 0.5, 2.05, 1.05, 0, 0, Math.PI * 2);
+		ctx.fill();
 	}
 }
