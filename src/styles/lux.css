@@ -86,6 +86,29 @@ body {
   z-index: 1;
 }
 
+/* 3D print lift when miniature gallery caretakers emerge from underneath a photograph */
+.lux-hero__plate-wrap.is-print-peeling,
+.lux-print.is-print-peeling {
+  perspective: 1100px;
+}
+
+.lux-hero__plate-btn.is-peeled,
+.lux-print__trigger.is-peeled {
+  transform-origin: 50% 0%;
+  will-change: transform, box-shadow;
+}
+
+/* Lazy physical letterpress word tokens (only injected after first impact; zero resting bloat) */
+.lux-type-word {
+  display: inline-block;
+  vertical-align: baseline;
+  transform-origin: 50% 62%;
+}
+
+.lux-type-word.is-knocked {
+  will-change: transform;
+}
+
 .lux-hero__statement,
 .lux-hero__meta,
 .lux-caption,

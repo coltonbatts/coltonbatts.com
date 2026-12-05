@@ -205,6 +205,18 @@ export interface WaxEngineState {
 	activeStickId: string | null;
 }
 
+export interface WaxStrokePath {
+	points: Array<{ x: number; y: number }>;
+	minY: number;
+	maxY: number;
+}
+
+export interface WaxEngineCallbacks {
+	onStrokeStart?: (isEraser: boolean) => void;
+	onStrokeMove?: (velocityPxPerMs: number, isEraser: boolean, pageX: number, pageY: number) => void;
+	onStrokeEnd?: () => void;
+}
+
 interface ActiveExternalStroke {
 	stroke: WaxStroke;
 	rng: () => number;
@@ -215,10 +227,12 @@ interface ActiveExternalStroke {
 export class WaxPaperEngine {
 	private readonly stage: HTMLElement;
 	private readonly onStateChange: (state: WaxEngineState) => void;
+	private readonly callbacks?: WaxEngineCallbacks;
 	private readonly sticksById = new Map<string, WaxStick>();
 	private readonly rgbById = new Map<string, RGB>();
 	private readonly tiles = new Map<number, { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }>();
 	private readonly externalStrokes = new Map<string, ActiveExternalStroke>();
+	private readonly caretakerRng = mulberry32(314159);
 
 	private tooth: Float32Array | null = null;
 	private strokes: WaxStroke[] = [];
@@ -234,9 +248,14 @@ export class WaxPaperEngine {
 	private resizeTimer: number | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 
-	constructor(stage: HTMLElement, onStateChange: (state: WaxEngineState) => void) {
+	constructor(
+		stage: HTMLElement,
+		onStateChange: (state: WaxEngineState) => void,
+		callbacks?: WaxEngineCallbacks
+	) {
 		this.stage = stage;
 		this.onStateChange = onStateChange;
+		this.callbacks = callbacks;
 
 		for (const stick of WAX_STICKS) {
 			this.sticksById.set(stick.id, stick);
@@ -260,6 +279,97 @@ export class WaxPaperEngine {
 
 	public getStrokeCount(): number {
 		return this.strokes.length;
+	}
+
+	/** Count total drawn pigment sample points (used to sense when heavy mess accumulates) */
+	public getTotalDrawnPoints(): number {
+		let total = 0;
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (stick?.isEraser) continue;
+			total += s.points.length;
+		}
+		return total;
+	}
+
+	/** Return document-space polylines of all visible pigment strokes for gallery caretakers to scrub */
+	public getStrokePaths(): WaxStrokePath[] {
+		const cx = this.getCenterX();
+		const paths: WaxStrokePath[] = [];
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (stick?.isEraser || s.points.length === 0) continue;
+			const sampled: Array<{ x: number; y: number }> = [];
+			let lastX = -99999;
+			let lastY = -99999;
+			for (let i = 0; i < s.points.length; i++) {
+				const px = cx + s.points[i].dx;
+				const py = s.points[i].y;
+				if (i === 0 || i === s.points.length - 1 || Math.hypot(px - lastX, py - lastY) >= 24) {
+					sampled.push({ x: px, y: py });
+					lastX = px;
+					lastY = py;
+				}
+			}
+			paths.push({ points: sampled, minY: s.minY, maxY: s.maxY });
+		}
+		return paths;
+	}
+
+	/**
+	 * Live physical wax erase pass driven by a gallery caretaker's miniature gum eraser/cloth.
+	 * Uses destination-out with paper-tooth grain so wax visibly scrubs away beneath their arms.
+	 */
+	public eraseBrushAt(pageX: number, pageY: number, radius = 22): void {
+		const margin = radius + 6;
+		const minTile = Math.max(0, Math.floor((pageY - margin) / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor((pageY + margin) / TILE_HEIGHT));
+
+		const tileEntries: Array<{ ctx: CanvasRenderingContext2D; top: number }> = [];
+		for (let t = minTile; t <= maxTile; t++) {
+			const tile = this.tiles.get(t);
+			if (tile) tileEntries.push({ ctx: tile.ctx, top: t * TILE_HEIGHT });
+		}
+		if (tileEntries.length === 0) return;
+
+		for (const entry of tileEntries) {
+			entry.ctx.save();
+			entry.ctx.globalCompositeOperation = 'destination-out';
+			const ly = pageY - entry.top;
+			// Soft core lift + paper-tooth speckled rim for authentic hand-rubbed cloth/gum erasure
+			const grad = entry.ctx.createRadialGradient(pageX, ly, radius * 0.15, pageX, ly, radius);
+			grad.addColorStop(0, 'rgba(0,0,0,0.92)');
+			grad.addColorStop(0.62, 'rgba(0,0,0,0.68)');
+			grad.addColorStop(1, 'rgba(0,0,0,0)');
+			entry.ctx.fillStyle = grad;
+			entry.ctx.beginPath();
+			entry.ctx.arc(pageX, ly, radius, 0, Math.PI * 2);
+			entry.ctx.fill();
+		}
+
+		// Speckled paper-tooth rim pass
+		const grains = 14;
+		for (let i = 0; i < grains; i++) {
+			const a = this.caretakerRng() * Math.PI * 2;
+			const r = (0.45 + this.caretakerRng() * 0.65) * radius;
+			const gx = pageX + Math.cos(a) * r;
+			const gy = pageY + Math.sin(a) * r;
+			const tooth = this.sampleTooth(gx, gy);
+			const alpha = 0.45 + tooth * 0.45;
+			const size = 3 + this.caretakerRng() * 4.5;
+			for (const entry of tileEntries) {
+				const ly = gy - entry.top;
+				if (ly < -10 || ly > TILE_HEIGHT + 10) continue;
+				entry.ctx.fillStyle = `rgba(0,0,0,${alpha.toFixed(3)})`;
+				entry.ctx.beginPath();
+				entry.ctx.arc(gx, ly, size * 0.5, 0, Math.PI * 2);
+				entry.ctx.fill();
+			}
+		}
+
+		for (const entry of tileEntries) {
+			entry.ctx.restore();
+		}
 	}
 
 	public isExternalStrokeActive(channelId?: string): boolean {
@@ -299,6 +409,7 @@ export class WaxPaperEngine {
 		};
 		this.externalStrokes.set(stickId, channel);
 		this.stampNib(pageX, pageY, 0, weight, stick, rng);
+		this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser));
 	}
 
 	/** Continue an active physical-crayon stroke at document coordinates (pageX, pageY) */
@@ -343,6 +454,7 @@ export class WaxPaperEngine {
 
 		channel.lastPoint = { x: pageX, y: pageY, time: now, weight };
 		channel.lastMid = { x: midX, y: midY };
+		this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), pageX, pageY);
 	}
 
 	/** Commit and finish an active physical-crayon stroke */
@@ -374,6 +486,9 @@ export class WaxPaperEngine {
 
 		if (committed) {
 			this.emitState();
+			if (this.externalStrokes.size === 0) {
+				this.callbacks?.onStrokeEnd?.();
+			}
 		}
 	}
 
@@ -518,6 +633,7 @@ export class WaxPaperEngine {
 		const stick = this.sticksById.get(stroke.stickId);
 		if (stick && this.currentRng) {
 			this.stampNib(x, y, 0, pressure, stick, this.currentRng);
+			this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser));
 		}
 	};
 
@@ -548,7 +664,7 @@ export class WaxPaperEngine {
 				ev.pressure > 0 && ev.pointerType === 'pen'
 					? Math.min(1, Math.max(0.4, ev.pressure * 0.95))
 					: velWeight;
-			const weight = this.lastPoint.weight * 0.65 + targetWeight * 0.35;
+			const weight: number = this.lastPoint.weight * 0.65 + targetWeight * 0.35;
 
 			const midX = (this.lastPoint.x + x) * 0.5;
 			const midY = (this.lastPoint.y + y) * 0.5;
@@ -572,6 +688,7 @@ export class WaxPaperEngine {
 
 			this.lastPoint = { x, y, time: now, weight };
 			this.lastMid = { x: midX, y: midY };
+			this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), x, y);
 		}
 	};
 
@@ -594,6 +711,7 @@ export class WaxPaperEngine {
 			}
 			this.strokes.push(this.currentStroke);
 			this.emitState();
+			this.callbacks?.onStrokeEnd?.();
 		}
 
 		try {

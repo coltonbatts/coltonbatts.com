@@ -31,6 +31,8 @@ export interface CrayonFloorOptions {
 	onDrawStart?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
 	onDrawMove?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
 	onDrawEnd?: (stickId: string) => void;
+	onCrayonImpact?: (intensity: number) => void;
+	onBodySweep?: (clientX: number, clientY: number, vx: number, vy: number, radius: number) => void;
 }
 
 interface FloorBody {
@@ -109,9 +111,11 @@ export class CrayonFloorPhysics {
 	private readonly onReturnToBox?: (stickId: string, arrival?: { vx: number; vy: number }) => void;
 	private readonly onVacuumStateChange?: (active: boolean) => void;
 	private readonly onHoldChange?: (stickId: string | null) => void;
-	private readonly onDrawStart?: (stickId: string, pageX: number, pageY: number) => void;
-	private readonly onDrawMove?: (stickId: string, pageX: number, pageY: number) => void;
+	private readonly onDrawStart?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
+	private readonly onDrawMove?: (stickId: string, pageX: number, pageY: number, pressure?: number) => void;
 	private readonly onDrawEnd?: (stickId: string) => void;
+	private readonly onCrayonImpact?: (intensity: number) => void;
+	private readonly onBodySweep?: (clientX: number, clientY: number, vx: number, vy: number, radius: number) => void;
 
 	private reducedMotion: boolean;
 	private floorBottomInset = 12;
@@ -136,6 +140,8 @@ export class CrayonFloorPhysics {
 		this.onDrawStart = options.onDrawStart;
 		this.onDrawMove = options.onDrawMove;
 		this.onDrawEnd = options.onDrawEnd;
+		this.onCrayonImpact = options.onCrayonImpact;
+		this.onBodySweep = options.onBodySweep;
 
 		for (const spec of options.specs) {
 			this.specsById.set(spec.stick.id, spec);
@@ -549,6 +555,11 @@ export class CrayonFloorPhysics {
 					this.onDrawStart?.(body.id, pageX, pageY);
 				} else {
 					this.onDrawMove?.(body.id, pageX, pageY);
+					// Brisk swipe while holding a physical crayon can playfully nudge words askew
+					const swipeSpeed = Math.hypot(drag.vx, drag.vy);
+					if (swipeSpeed > 420) {
+						this.onBodySweep?.(ev.clientX, ev.clientY, drag.vx * 0.65, drag.vy * 0.65, 24);
+					}
 				}
 			} else if (overTray && drag.isDrawing) {
 				drag.isDrawing = false;
@@ -748,6 +759,9 @@ export class CrayonFloorPhysics {
 
 				// Align nose-first along flight path, then straighten upright into cardboard pocket
 				const speed = Math.hypot(b.vx, b.vy);
+				if (speed > 180) {
+					this.onBodySweep?.(b.x, b.y, b.vx * 0.55, b.vy * 0.55, 28);
+				}
 				const flightAngle = speed > 40 ? Math.atan2(b.vx, -b.vy) : 0;
 				const slotBlend = Math.max(0, Math.min(1, 1 - dist / 145));
 				const desiredAngle = this.easeAngleShortest(flightAngle, 0, slotBlend);
@@ -830,6 +844,11 @@ export class CrayonFloorPhysics {
 			b.y += b.vy * dt;
 			b.angle += b.angVel * dt;
 
+			const flightSpeed = Math.hypot(b.vx, b.vy);
+			if (flightSpeed > 150) {
+				this.onBodySweep?.(b.x, b.y, b.vx, b.vy, 30);
+			}
+
 			const halfL = b.length * 0.5;
 			const halfR = b.width * 0.5;
 			const cosA = Math.cos(b.angle);
@@ -853,6 +872,9 @@ export class CrayonFloorPhysics {
 
 					b.vy += j;
 					b.angVel += j * leverX * invInertia;
+					if (contactVy > 115) {
+						this.onCrayonImpact?.(Math.min(1, (contactVy - 90) / 760));
+					}
 				} else if (b.vy > 0) {
 					b.vy = 0;
 				}
@@ -892,12 +914,18 @@ export class CrayonFloorPhysics {
 			if (b.x - halfSpanX < WALL_PADDING) {
 				b.x = halfSpanX + WALL_PADDING;
 				if (b.vx < 0) {
+					if (Math.abs(b.vx) > 130) {
+						this.onCrayonImpact?.(Math.min(0.85, Math.abs(b.vx) / 820));
+					}
 					b.vx = -b.vx * WALL_RESTITUTION;
 					b.angVel += (Math.random() - 0.5) * 3.0;
 				}
 			} else if (b.x + halfSpanX > viewW - WALL_PADDING) {
 				b.x = viewW - WALL_PADDING - halfSpanX;
 				if (b.vx > 0) {
+					if (Math.abs(b.vx) > 130) {
+						this.onCrayonImpact?.(Math.min(0.85, Math.abs(b.vx) / 820));
+					}
 					b.vx = -b.vx * WALL_RESTITUTION;
 					b.angVel += (Math.random() - 0.5) * 3.0;
 				}
@@ -1021,6 +1049,9 @@ export class CrayonFloorPhysics {
 					b.angVel += impulse * 0.006 * (ob >= 0 ? 1 : -1);
 					a.restingFrames = 0;
 					b.restingFrames = 0;
+					if (Math.abs(relNormal) > 85) {
+						this.onCrayonImpact?.(Math.min(0.8, Math.abs(relNormal) / 560));
+					}
 				}
 				return;
 			}

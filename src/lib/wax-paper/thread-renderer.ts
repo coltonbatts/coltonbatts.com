@@ -27,6 +27,18 @@ interface SplineSample {
 	s: number;
 }
 
+interface PlasterFleck {
+	x: number;
+	y: number;
+	vx: number;
+	vy: number;
+	size: number;
+	alpha: number;
+	life: number;
+	maxLife: number;
+	tone: string;
+}
+
 export interface RedThreadRendererOptions {
 	nailSrc?: string;
 	nailHeadSrc?: string;
@@ -64,7 +76,8 @@ function buildFiberTable(count: number): FiberSpec[] {
  * High-definition Retina Canvas renderer for:
  * - A studio-photographed, oxidized & pitted old steel wall nail protruding at an angle
  *   from a faint dusty plaster chip / wall pinhole with realistic wall cast shadow
- * - A longer 3-ply twisted crimson cotton thread looped snugly behind the dirty iron nail head,
+ * - Loosening extraction, shed plaster flecks, empty pinhole scar when detached, and 2-tap hammer pulse
+ * - A 3-ply twisted crimson cotton thread looped snugly behind the dirty iron nail head,
  *   with deterministic micro-fuzz fibers, progressive wall shadow, and a cinched bottom knot
  *   with frayed tail ends through the box eyelet.
  */
@@ -92,11 +105,18 @@ export class RedThreadRenderer {
 
 	private dpr = 0;
 	private compact = false;
+	private extendedHeight = 0;
 	private viewWidth = RedThreadRenderer.DESKTOP_WIDTH;
 	private viewHeight = RedThreadRenderer.DESKTOP_HEIGHT;
 	private originX = RedThreadRenderer.DESKTOP_ORIGIN_X;
 	private originY = RedThreadRenderer.DESKTOP_ORIGIN_Y;
 	private thickness = 2.65;
+
+	// Lightweight falling plaster dust flecks shed during pull or hammer re-hang
+	private flecks: PlasterFleck[] = [];
+	private fleckRafId: number | null = null;
+	private lastFleckTs = 0;
+	private lastRenderedFrame: RopeFrame | null = null;
 
 	constructor(canvas: HTMLCanvasElement, options?: RedThreadRendererOptions) {
 		this.canvas = canvas;
@@ -133,13 +153,30 @@ export class RedThreadRenderer {
 		this.compact = compact;
 		this.thickness = compact ? 2.05 : 2.65;
 		this.viewWidth = compact ? RedThreadRenderer.MOBILE_WIDTH : RedThreadRenderer.DESKTOP_WIDTH;
-		this.viewHeight = compact ? RedThreadRenderer.MOBILE_HEIGHT : RedThreadRenderer.DESKTOP_HEIGHT;
 		this.originX = compact ? RedThreadRenderer.MOBILE_ORIGIN_X : RedThreadRenderer.DESKTOP_ORIGIN_X;
 		this.originY = compact ? RedThreadRenderer.MOBILE_ORIGIN_Y : RedThreadRenderer.DESKTOP_ORIGIN_Y;
+		this.syncViewHeight();
 		if (changed) {
 			this.dpr = 0;
 			this.configureResolution();
 		}
+	}
+
+	/** Temporarily extend vertical canvas coverage when the nail & thread crash down to the viewport floor */
+	public setExtendedHeight(minHeightPx: number): void {
+		const next = Math.max(0, Math.round(minHeightPx));
+		if (Math.abs(next - this.extendedHeight) < 8) return;
+		this.extendedHeight = next;
+		this.syncViewHeight();
+		this.configureResolution();
+		if (this.lastRenderedFrame) {
+			this.render(this.lastRenderedFrame);
+		}
+	}
+
+	private syncViewHeight(): void {
+		const baseH = this.compact ? RedThreadRenderer.MOBILE_HEIGHT : RedThreadRenderer.DESKTOP_HEIGHT;
+		this.viewHeight = Math.max(baseH, this.extendedHeight);
 	}
 
 	public configureResolution(): void {
@@ -154,7 +191,60 @@ export class RedThreadRenderer {
 		this.canvas.style.height = `${this.viewHeight}px`;
 	}
 
+	/** Shed tiny authentic alabaster/taupe plaster dust flecks from the wall pinhole */
+	public spawnPlasterFlecks(count = 6, intensity = 1): void {
+		const box = this.getNailDrawBox();
+		const tones = ['rgba(208, 200, 186, ', 'rgba(138, 126, 112, ', 'rgba(92, 82, 72, ', 'rgba(232, 226, 214, '];
+		for (let i = 0; i < count; i++) {
+			const life = 0.55 + Math.random() * 0.65;
+			this.flecks.push({
+				x: box.entryX + (Math.random() - 0.5) * 6,
+				y: box.entryY + (Math.random() - 0.5) * 4,
+				vx: (Math.random() - 0.5) * 48 * intensity,
+				vy: -14 + Math.random() * 26 * intensity,
+				size: 0.9 + Math.random() * 1.9,
+				alpha: 0.45 + Math.random() * 0.42,
+				life,
+				maxLife: life,
+				tone: tones[Math.floor(Math.random() * tones.length)],
+			});
+		}
+		if (this.fleckRafId === null) {
+			this.lastFleckTs = performance.now();
+			this.fleckRafId = requestAnimationFrame(this.tickFlecks);
+		}
+	}
+
+	private tickFlecks = (ts: number): void => {
+		const dt = Math.min(0.032, Math.max(0.004, (ts - this.lastFleckTs) / 1000));
+		this.lastFleckTs = ts;
+
+		for (let i = this.flecks.length - 1; i >= 0; i--) {
+			const f = this.flecks[i];
+			f.life -= dt;
+			if (f.life <= 0) {
+				this.flecks.splice(i, 1);
+				continue;
+			}
+			f.vy += 310 * dt;
+			f.vx *= Math.pow(0.95, dt * 60);
+			f.x += f.vx * dt;
+			f.y += f.vy * dt;
+		}
+
+		if (this.lastRenderedFrame) {
+			this.render(this.lastRenderedFrame);
+		}
+
+		if (this.flecks.length > 0) {
+			this.fleckRafId = requestAnimationFrame(this.tickFlecks);
+		} else {
+			this.fleckRafId = null;
+		}
+	};
+
 	public render(frame: RopeFrame): void {
+		this.lastRenderedFrame = frame;
 		const ctx = this.ctx;
 		if (!ctx || frame.points.length < 2) return;
 
@@ -169,12 +259,13 @@ export class RedThreadRenderer {
 			return;
 		}
 		const totalLen = samples[samples.length - 1].s || 1;
+		const isDetached = frame.nailState === 'detached';
 
-		// 1. Dusty plaster wall entry chip, rust smudge & angled wall cast shadow
-		this.drawWallPlasterAndNailShadow(ctx);
+		// 1. Permanent dusty plaster wall pinhole scar (+ wall nail shadow when mounted/pulling/rehanging)
+		this.drawWallPlasterAndNailShadow(ctx, frame);
 
-		// 2. Full rusted steel nail (shank entering plaster pinhole behind the red loop)
-		this.drawRustedNailBase(ctx);
+		// 2. Full rusted steel nail (at pinhole when mounted, sliding out while pulling, or falling with thread)
+		this.drawRustedNailBase(ctx, frame);
 
 		// 3. Progressive wall cast shadow of the 3-ply red thread
 		this.drawProgressiveShadow(ctx, samples, totalLen, frame);
@@ -189,9 +280,27 @@ export class RedThreadRenderer {
 		this.drawKnotsAndTails(ctx, samples, frame);
 
 		// 7. Dirty hammered iron nail head sitting physically in front of the red loop
-		this.drawRustedNailHeadForeground(ctx);
+		this.drawRustedNailHeadForeground(ctx, frame);
+
+		// 8. Subtle hammer tap shock ring when seating the nail back into the plaster wall
+		if (!isDetached && frame.hammerPulse > 0.02) {
+			this.drawHammerPulse(ctx, frame.hammerPulse);
+		}
+
+		// 9. Shed plaster dust flecks drifting down the gallery wall
+		if (this.flecks.length > 0) {
+			this.drawPlasterFlecks(ctx);
+		}
 
 		ctx.restore();
+	}
+
+	public destroy(): void {
+		if (this.fleckRafId !== null) {
+			cancelAnimationFrame(this.fleckRafId);
+			this.fleckRafId = null;
+		}
+		this.flecks = [];
 	}
 
 	private getNailDrawBox(): { x: number; y: number; w: number; h: number; entryX: number; entryY: number; scale: number } {
@@ -207,16 +316,38 @@ export class RedThreadRenderer {
 		return { x, y, w, h, entryX, entryY, scale: s };
 	}
 
-	private drawWallPlasterAndNailShadow(ctx: CanvasRenderingContext2D): void {
+	private getNailTransform(frame: RopeFrame): { tx: number; ty: number; rot: number; scale: number } {
+		const s = this.compact ? 0.82 : 1.0;
+		if (frame.nailState === 'detached') {
+			return {
+				tx: frame.nailX,
+				ty: frame.nailY,
+				rot: frame.nailAngleRad,
+				scale: s,
+			};
+		}
+
+		// Slide outward along the nail's protruding diagonal axis (-0.76, -0.65) as pull rises
+		const pullOut = frame.nailPull * 9.5 * s;
+		return {
+			tx: frame.nailX - pullOut * 0.76,
+			ty: frame.nailY - pullOut * 0.65,
+			rot: frame.nailAngleRad,
+			scale: s * (1 + frame.nailPull * 0.045),
+		};
+	}
+
+	private drawWallPlasterAndNailShadow(ctx: CanvasRenderingContext2D, frame: RopeFrame): void {
 		const box = this.getNailDrawBox();
 		const s = box.scale;
 		const ex = box.entryX;
 		const ey = box.entryY;
+		const isDetached = frame.nailState === 'detached';
 
 		// Faint dusty plaster & iron-oxide smudge halo around the wall entry point
 		const smudgeGrad = ctx.createRadialGradient(ex - 0.5 * s, ey + 0.6 * s, 0.6 * s, ex, ey + 0.8 * s, 9.5 * s);
-		smudgeGrad.addColorStop(0, 'rgba(62, 54, 46, 0.22)');
-		smudgeGrad.addColorStop(0.35, 'rgba(84, 72, 60, 0.11)');
+		smudgeGrad.addColorStop(0, isDetached ? 'rgba(54, 46, 38, 0.28)' : 'rgba(62, 54, 46, 0.22)');
+		smudgeGrad.addColorStop(0.35, 'rgba(84, 72, 60, 0.12)');
 		smudgeGrad.addColorStop(0.7, 'rgba(110, 98, 84, 0.045)');
 		smudgeGrad.addColorStop(1, 'rgba(110, 98, 84, 0)');
 		ctx.beginPath();
@@ -224,28 +355,32 @@ export class RedThreadRenderer {
 		ctx.fillStyle = smudgeGrad;
 		ctx.fill();
 
-		// Tiny chipped plaster recess & hairline stress fracture at nail puncture
+		// Chipped plaster recess & hairline stress fracture at nail puncture
 		ctx.save();
 		ctx.beginPath();
-		ctx.ellipse(ex + 0.4 * s, ey + 0.3 * s, 3.2 * s, 2.5 * s, 0.45, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(222, 218, 208, 0.85)';
+		ctx.ellipse(ex + 0.4 * s, ey + 0.3 * s, (isDetached ? 3.8 : 3.2) * s, (isDetached ? 3.1 : 2.5) * s, 0.45, 0, Math.PI * 2);
+		ctx.fillStyle = isDetached ? 'rgba(216, 210, 198, 0.94)' : 'rgba(222, 218, 208, 0.85)';
 		ctx.fill();
-		ctx.strokeStyle = 'rgba(72, 65, 56, 0.28)';
+		ctx.strokeStyle = isDetached ? 'rgba(64, 56, 48, 0.38)' : 'rgba(72, 65, 56, 0.28)';
 		ctx.lineWidth = 0.65 * s;
 		ctx.stroke();
 
-		// Tiny dark nail entry hole
+		// Dark nail entry pinhole (deeper & crisply visible as an empty scar when nail is gone)
 		ctx.beginPath();
-		ctx.ellipse(ex, ey, 2.1 * s, 1.7 * s, 0.5, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(20, 18, 16, 0.56)';
+		ctx.ellipse(ex, ey, (isDetached ? 2.4 : 2.1) * s, (isDetached ? 2.0 : 1.7) * s, 0.5, 0, Math.PI * 2);
+		ctx.fillStyle = isDetached ? 'rgba(18, 16, 14, 0.78)' : 'rgba(20, 18, 16, 0.56)';
 		ctx.fill();
 
-		// Faint micro-hairline plaster crack angling down-left from the hammered entry
+		// Micro-hairline plaster cracks angling from the hammered entry
 		ctx.beginPath();
 		ctx.moveTo(ex - 1.2 * s, ey + 1.0 * s);
 		ctx.lineTo(ex - 3.8 * s, ey + 3.6 * s);
 		ctx.lineTo(ex - 5.1 * s, ey + 4.3 * s);
-		ctx.strokeStyle = 'rgba(54, 48, 42, 0.16)';
+		if (isDetached) {
+			ctx.moveTo(ex + 1.6 * s, ey - 1.0 * s);
+			ctx.lineTo(ex + 4.4 * s, ey - 2.4 * s);
+		}
+		ctx.strokeStyle = isDetached ? 'rgba(54, 48, 42, 0.24)' : 'rgba(54, 48, 42, 0.16)';
 		ctx.lineWidth = 0.55 * s;
 		ctx.stroke();
 
@@ -254,45 +389,63 @@ export class RedThreadRenderer {
 		ctx.fillRect(ex - 0.8 * s, ey + 4.2 * s, 1.1 * s, 0.9 * s);
 		ctx.fillRect(ex + 1.6 * s, ey + 5.1 * s, 0.8 * s, 0.8 * s);
 
-		// Realistic angled wall cast shadow from protruding shank + dirty round head
-		ctx.lineCap = 'round';
-		ctx.beginPath();
-		ctx.moveTo(ex, ey);
-		ctx.lineTo(ex + 5.6 * s, ey + 7.2 * s);
-		ctx.strokeStyle = 'rgba(18, 16, 14, 0.12)';
-		ctx.lineWidth = 5.6 * s;
-		ctx.stroke();
+		// Cast wall shadow only while the nail is still seated or being pulled from the wall
+		if (!isDetached) {
+			const pullLen = 1 + frame.nailPull * 0.55;
+			ctx.lineCap = 'round';
+			ctx.beginPath();
+			ctx.moveTo(ex, ey);
+			ctx.lineTo(ex + 5.6 * s * pullLen, ey + 7.2 * s * pullLen);
+			ctx.strokeStyle = 'rgba(18, 16, 14, 0.12)';
+			ctx.lineWidth = 5.6 * s;
+			ctx.stroke();
 
-		ctx.beginPath();
-		ctx.moveTo(ex - 0.4 * s, ey);
-		ctx.lineTo(ex + 4.6 * s, ey + 6.4 * s);
-		ctx.strokeStyle = 'rgba(18, 16, 14, 0.20)';
-		ctx.lineWidth = 2.8 * s;
-		ctx.stroke();
+			ctx.beginPath();
+			ctx.moveTo(ex - 0.4 * s, ey);
+			ctx.lineTo(ex + 4.6 * s * pullLen, ey + 6.4 * s * pullLen);
+			ctx.strokeStyle = 'rgba(18, 16, 14, 0.20)';
+			ctx.lineWidth = 2.8 * s;
+			ctx.stroke();
 
-		// Soft cast shadow of the hammered flat head on the alabaster wall
-		ctx.beginPath();
-		ctx.ellipse(ex + 3.2 * s, ey + 5.6 * s, 6.2 * s, 5.1 * s, -0.45, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(18, 16, 14, 0.13)';
-		ctx.fill();
+			ctx.beginPath();
+			ctx.ellipse(ex + 3.2 * s * pullLen, ey + 5.6 * s * pullLen, 6.2 * s, 5.1 * s, -0.45, 0, Math.PI * 2);
+			ctx.fillStyle = 'rgba(18, 16, 14, 0.13)';
+			ctx.fill();
 
-		ctx.beginPath();
-		ctx.ellipse(ex + 2.6 * s, ey + 4.9 * s, 4.4 * s, 3.6 * s, -0.45, 0, Math.PI * 2);
-		ctx.fillStyle = 'rgba(18, 16, 14, 0.15)';
-		ctx.fill();
+			ctx.beginPath();
+			ctx.ellipse(ex + 2.6 * s * pullLen, ey + 4.9 * s * pullLen, 4.4 * s, 3.6 * s, -0.45, 0, Math.PI * 2);
+			ctx.fillStyle = 'rgba(18, 16, 14, 0.15)';
+			ctx.fill();
+		}
 		ctx.restore();
 	}
 
-	private drawRustedNailBase(ctx: CanvasRenderingContext2D): void {
+	private drawRustedNailBase(ctx: CanvasRenderingContext2D, frame: RopeFrame): void {
 		const box = this.getNailDrawBox();
-		if (this.nailImg && this.nailLoaded) {
+		const tf = this.getNailTransform(frame);
+
+		ctx.save();
+		ctx.translate(tf.tx, tf.ty);
+		ctx.rotate(tf.rot);
+
+		if (frame.nailState === 'detached') {
+			// Subtle cast floor/air shadow directly beneath the fallen nail
 			ctx.save();
+			ctx.translate(2.5, 4.5);
+			ctx.globalAlpha = 0.24;
+			ctx.beginPath();
+			ctx.ellipse(0, 0, box.w * 0.42, box.h * 0.24, 0.4, 0, Math.PI * 2);
+			ctx.fillStyle = '#141210';
+			ctx.fill();
+			ctx.restore();
+		}
+
+		if (this.nailImg && this.nailLoaded) {
 			ctx.drawImage(this.nailImg, box.x, box.y, box.w, box.h);
 			ctx.restore();
 			return;
 		}
 
-		// Gritty oxidized-iron procedural fallback before WebP completes decode
 		const s = box.scale;
 		const shankGrad = ctx.createLinearGradient(-2 * s, -2 * s, box.entryX, box.entryY);
 		shankGrad.addColorStop(0, '#5A5550');
@@ -306,14 +459,18 @@ export class RedThreadRenderer {
 		ctx.lineWidth = 3.4 * s;
 		ctx.lineCap = 'round';
 		ctx.stroke();
+		ctx.restore();
 	}
 
-	private drawRustedNailHeadForeground(ctx: CanvasRenderingContext2D): void {
+	private drawRustedNailHeadForeground(ctx: CanvasRenderingContext2D, frame: RopeFrame): void {
 		const box = this.getNailDrawBox();
+		const tf = this.getNailTransform(frame);
 		const s = box.scale;
 
-		// Subtle occlusion shadow directly behind the dirty nail head onto the wrapped red cotton loop
 		ctx.save();
+		ctx.translate(tf.tx, tf.ty);
+		ctx.rotate(tf.rot);
+
 		ctx.beginPath();
 		ctx.ellipse(-2.1 * s, -1.6 * s, 6.0 * s, 5.4 * s, -0.35, 0, Math.PI * 2);
 		ctx.fillStyle = 'rgba(16, 12, 10, 0.28)';
@@ -322,7 +479,6 @@ export class RedThreadRenderer {
 		if (this.nailHeadImg && this.nailHeadLoaded) {
 			ctx.drawImage(this.nailHeadImg, box.x, box.y, box.w, box.h);
 		} else {
-			// Oxidized fallback nail head with subtle rust tint
 			const hx = -3.8 * s;
 			const hy = -3.0 * s;
 			const r = 5.6 * s;
@@ -335,6 +491,30 @@ export class RedThreadRenderer {
 			grad.addColorStop(1, '#262321');
 			ctx.fillStyle = grad;
 			ctx.fill();
+		}
+		ctx.restore();
+	}
+
+	private drawHammerPulse(ctx: CanvasRenderingContext2D, pulse: number): void {
+		const box = this.getNailDrawBox();
+		const s = box.scale;
+		const expand = 1 - pulse;
+		const r = (7 + expand * 15) * s;
+		ctx.save();
+		ctx.beginPath();
+		ctx.arc(box.entryX - 3 * s, box.entryY - 2 * s, r, 0, Math.PI * 2);
+		ctx.strokeStyle = `rgba(74, 65, 56, ${(pulse * 0.26).toFixed(3)})`;
+		ctx.lineWidth = (1.3 - expand * 0.6) * s;
+		ctx.stroke();
+		ctx.restore();
+	}
+
+	private drawPlasterFlecks(ctx: CanvasRenderingContext2D): void {
+		ctx.save();
+		for (const f of this.flecks) {
+			const fade = Math.max(0, Math.min(1, f.life / f.maxLife));
+			ctx.fillStyle = `${f.tone}${(f.alpha * fade).toFixed(3)})`;
+			ctx.fillRect(f.x, f.y, f.size, f.size * 0.85);
 		}
 		ctx.restore();
 	}
@@ -412,8 +592,9 @@ export class RedThreadRenderer {
 		totalLen: number,
 		frame: RopeFrame
 	): void {
-		const maxOffX = Math.max(5.5, frame.shadowX * 0.95);
-		const maxOffY = Math.max(6.2, frame.shadowY * 0.74);
+		const isDetached = frame.nailState === 'detached';
+		const maxOffX = isDetached ? 3.5 : Math.max(5.5, frame.shadowX * 0.95);
+		const maxOffY = isDetached ? 4.5 : Math.max(6.2, frame.shadowY * 0.74);
 
 		const layers = [
 			{ width: this.thickness * 2.8, alpha: 0.055, scale: 1.08 },
@@ -429,7 +610,7 @@ export class RedThreadRenderer {
 			for (let i = 0; i < samples.length; i++) {
 				const pt = samples[i];
 				const u = pt.s / totalLen;
-				const lift = Math.pow(u, 0.8);
+				const lift = isDetached ? 0.55 : Math.pow(u, 0.8);
 				const sx = pt.x + (3.2 + maxOffX * lift) * layer.scale;
 				const sy = pt.y + (3.4 + maxOffY * lift) * layer.scale;
 				if (i === 0) ctx.moveTo(sx, sy);

@@ -1,0 +1,533 @@
+/**
+ * Whisper-quiet procedural Web Audio tactile foley synthesizer.
+ * Zero external audio assets; AudioContext is lazily initialized strictly after
+ * an explicit user gesture and ramps cleanly to silence when idle.
+ */
+export class TactileFoleyEngine {
+	private ctx: AudioContext | null = null;
+	private masterGain: GainNode | null = null;
+	private noiseBuffer: AudioBuffer | null = null;
+	private muted = false;
+
+	// Continuous wax-on-paper friction channel
+	private waxSource: AudioBufferSourceNode | null = null;
+	private waxFilter: BiquadFilterNode | null = null;
+	private waxGain: GainNode | null = null;
+	private waxActive = false;
+	private waxIdleTimer: number | null = null;
+
+	// Throttle timestamps so rapid physics micro-contacts stay crisp
+	private lastTapAt = 0;
+	private lastCreakAt = 0;
+	private lastScrubAt = 0;
+	private lastKnockAt = 0;
+	private lastRattleAt = 0;
+
+	public isMuted(): boolean {
+		return this.muted;
+	}
+
+	public setMuted(muted: boolean): void {
+		this.muted = muted;
+		if (this.masterGain && this.ctx) {
+			const now = this.ctx.currentTime;
+			this.masterGain.gain.cancelScheduledValues(now);
+			this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.24, now, 0.025);
+		}
+		if (muted) {
+			this.endWaxStroke();
+		}
+	}
+
+	public toggleMuted(): boolean {
+		this.setMuted(!this.muted);
+		return this.muted;
+	}
+
+	/** Call from any pointerdown/keydown gesture to unlock Web Audio cleanly */
+	public unlock(): void {
+		const ctx = this.ensureContext();
+		if (ctx && ctx.state === 'suspended') {
+			ctx.resume().catch(() => {
+				// Ignore autoplay policy rejections before gesture
+			});
+		}
+	}
+
+	/** Start or wake the continuous dry-paper wax friction hiss */
+	public startWaxStroke(isEraser = false): void {
+		if (this.muted) return;
+		const ctx = this.ensureContext();
+		if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+		if (ctx.state === 'suspended') {
+			ctx.resume().catch(() => {});
+		}
+
+		if (!this.waxSource || !this.waxFilter || !this.waxGain) {
+			const src = ctx.createBufferSource();
+			src.buffer = this.noiseBuffer;
+			src.loop = true;
+
+			const filter = ctx.createBiquadFilter();
+			filter.type = 'bandpass';
+			filter.frequency.value = isEraser ? 1150 : 2150;
+			filter.Q.value = isEraser ? 1.15 : 1.55;
+
+			const gain = ctx.createGain();
+			gain.gain.value = 0.0001;
+
+			src.connect(filter);
+			filter.connect(gain);
+			gain.connect(this.masterGain);
+			src.start();
+
+			this.waxSource = src;
+			this.waxFilter = filter;
+			this.waxGain = gain;
+		} else {
+			const now = ctx.currentTime;
+			this.waxFilter.frequency.setTargetAtTime(isEraser ? 1150 : 2150, now, 0.02);
+			this.waxFilter.Q.setTargetAtTime(isEraser ? 1.15 : 1.55, now, 0.02);
+		}
+
+		this.waxActive = true;
+		this.bumpWaxIdleTimer();
+	}
+
+	/** Modulate wax friction hiss by stroke velocity (px/ms) */
+	public updateWaxStroke(velocityPxPerMs: number, isEraser = false): void {
+		if (this.muted) return;
+		if (!this.waxActive) {
+			this.startWaxStroke(isEraser);
+		}
+		if (!this.ctx || !this.waxGain || !this.waxFilter) return;
+
+		const now = this.ctx.currentTime;
+		const v = Math.min(2.6, Math.max(0, velocityPxPerMs));
+		const targetGain = Math.min(0.18, 0.015 + Math.pow(v, 0.72) * (isEraser ? 0.078 : 0.068));
+		const baseFreq = isEraser ? 980 + v * 460 : 1850 + v * 920;
+
+		this.waxGain.gain.setTargetAtTime(targetGain, now, 0.022);
+		this.waxFilter.frequency.setTargetAtTime(Math.min(4800, baseFreq), now, 0.025);
+		this.bumpWaxIdleTimer();
+	}
+
+	public endWaxStroke(): void {
+		this.waxActive = false;
+		if (this.waxIdleTimer !== null) {
+			window.clearTimeout(this.waxIdleTimer);
+			this.waxIdleTimer = null;
+		}
+		if (this.ctx && this.waxGain) {
+			const now = this.ctx.currentTime;
+			this.waxGain.gain.cancelScheduledValues(now);
+			this.waxGain.gain.setTargetAtTime(0.0001, now, 0.032);
+		}
+	}
+
+	/** Gentle woody-wax clack when crayons bounce on floor, collide, or catch in box */
+	public playCrayonTap(intensity = 0.5): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastTapAt < 28) return;
+		this.lastTapAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const amp = Math.min(1, Math.max(0.08, intensity));
+		const pitch = 920 + Math.random() * 520;
+
+		// Short woody wax resonance
+		const osc = ctx.createOscillator();
+		const oscGain = ctx.createGain();
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(pitch, t);
+		osc.frequency.exponentialRampToValueAtTime(pitch * 0.62, t + 0.042);
+
+		oscGain.gain.setValueAtTime(0.0001, t);
+		oscGain.gain.linearRampToValueAtTime(amp * 0.19, t + 0.003);
+		oscGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.046);
+
+		osc.connect(oscGain);
+		oscGain.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.05);
+
+		// Tiny dry click transient
+		this.triggerNoiseBurst(ctx, t, 2600 + Math.random() * 900, 2.2, amp * 0.09, 0.024);
+	}
+
+	/** Tiny metallic rattle when hovering or nudging the old steel wall nail */
+	public playNailRattle(intensity = 0.35): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastRattleAt < 95) return;
+		this.lastRattleAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const amp = Math.min(0.85, Math.max(0.1, intensity));
+		const freqs = [2420 + Math.random() * 220, 3980 + Math.random() * 340];
+
+		for (let i = 0; i < freqs.length; i++) {
+			const osc = ctx.createOscillator();
+			const g = ctx.createGain();
+			osc.type = 'sine';
+			osc.frequency.setValueAtTime(freqs[i], t);
+			osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.94, t + 0.055);
+			g.gain.setValueAtTime(0.0001, t);
+			g.gain.linearRampToValueAtTime(amp * (i === 0 ? 0.075 : 0.042), t + 0.002);
+			g.gain.exponentialRampToValueAtTime(0.0001, t + 0.058);
+			osc.connect(g);
+			g.connect(this.masterGain);
+			osc.start(t);
+			osc.stop(t + 0.062);
+		}
+	}
+
+	/** Incremental dry iron-in-plaster creak while pulling the rusted nail outward */
+	public playNailCreak(progress01: number): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastCreakAt < 72) return;
+		this.lastCreakAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const p = Math.min(1, Math.max(0, progress01));
+
+		// Gritty plaster grain scrape
+		this.triggerNoiseBurst(ctx, t, 1500 + p * 1400, 3.4, 0.08 + p * 0.07, 0.055);
+
+		// Tight metallic strain chirp
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		osc.type = 'sawtooth';
+		const base = 1350 + p * 950 + Math.random() * 140;
+		osc.frequency.setValueAtTime(base, t);
+		osc.frequency.exponentialRampToValueAtTime(base * 1.18, t + 0.042);
+
+		const filt = ctx.createBiquadFilter();
+		filt.type = 'bandpass';
+		filt.frequency.value = base * 1.1;
+		filt.Q.value = 6.5;
+
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.045 + p * 0.045, t + 0.008);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+
+		osc.connect(filt);
+		filt.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.052);
+	}
+
+	/** Dry plaster pop + subtle iron ping when nail pulls completely free from the wall */
+	public playNailPop(): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+
+		// Dry hollow pop
+		const pop = ctx.createOscillator();
+		const popGain = ctx.createGain();
+		pop.type = 'sine';
+		pop.frequency.setValueAtTime(290, t);
+		pop.frequency.exponentialRampToValueAtTime(112, t + 0.065);
+		popGain.gain.setValueAtTime(0.0001, t);
+		popGain.gain.linearRampToValueAtTime(0.28, t + 0.004);
+		popGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
+		pop.connect(popGain);
+		popGain.connect(this.masterGain);
+		pop.start(t);
+		pop.stop(t + 0.08);
+
+		// Plaster dust scatter
+		this.triggerNoiseBurst(ctx, t + 0.005, 2900, 1.4, 0.16, 0.075);
+
+		// Freed iron nail ring
+		const ping = ctx.createOscillator();
+		const pingGain = ctx.createGain();
+		ping.type = 'sine';
+		ping.frequency.setValueAtTime(3280, t + 0.004);
+		ping.frequency.exponentialRampToValueAtTime(3090, t + 0.11);
+		pingGain.gain.setValueAtTime(0.0001, t + 0.004);
+		pingGain.gain.linearRampToValueAtTime(0.065, t + 0.008);
+		pingGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+		ping.connect(pingGain);
+		pingGain.connect(this.masterGain);
+		ping.start(t + 0.004);
+		ping.stop(t + 0.125);
+	}
+
+	/** Hollow cardboard thud when the dropped DRAW box crashes onto the floor */
+	public playBoxCrash(): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+
+		// Low hollow cardboard body thump
+		const body = ctx.createOscillator();
+		const bodyGain = ctx.createGain();
+		body.type = 'triangle';
+		body.frequency.setValueAtTime(168, t);
+		body.frequency.exponentialRampToValueAtTime(58, t + 0.13);
+		bodyGain.gain.setValueAtTime(0.0001, t);
+		bodyGain.gain.linearRampToValueAtTime(0.32, t + 0.006);
+		bodyGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+		body.connect(bodyGain);
+		bodyGain.connect(this.masterGain);
+		body.start(t);
+		body.stop(t + 0.15);
+
+		// Paperboard slap
+		this.triggerNoiseBurst(ctx, t, 780, 0.9, 0.22, 0.095);
+	}
+
+	/** Crisp 2-tap muffled gallery-wall hammer thud when re-hanging the nail */
+	public playHammerTap(tapIndex: 0 | 1): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const seatPitch = tapIndex === 0 ? 185 : 235;
+		const metalPitch = tapIndex === 0 ? 1960 : 2340;
+
+		// Wall stud / plaster thump
+		const thud = ctx.createOscillator();
+		const thudGain = ctx.createGain();
+		thud.type = 'sine';
+		thud.frequency.setValueAtTime(seatPitch, t);
+		thud.frequency.exponentialRampToValueAtTime(64, t + 0.085);
+		thudGain.gain.setValueAtTime(0.0001, t);
+		thudGain.gain.linearRampToValueAtTime(tapIndex === 0 ? 0.26 : 0.31, t + 0.003);
+		thudGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+		thud.connect(thudGain);
+		thudGain.connect(this.masterGain);
+		thud.start(t);
+		thud.stop(t + 0.095);
+
+		// Short dull iron strike click
+		const metal = ctx.createOscillator();
+		const metalGain = ctx.createGain();
+		metal.type = 'triangle';
+		metal.frequency.setValueAtTime(metalPitch, t);
+		metal.frequency.exponentialRampToValueAtTime(metalPitch * 0.72, t + 0.036);
+		metalGain.gain.setValueAtTime(0.0001, t);
+		metalGain.gain.linearRampToValueAtTime(0.11, t + 0.002);
+		metalGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
+		metal.connect(metalGain);
+		metalGain.connect(this.masterGain);
+		metal.start(t);
+		metal.stop(t + 0.044);
+
+		this.triggerNoiseBurst(ctx, t, 1400, 1.5, 0.14, 0.035);
+	}
+
+	/** Tiny wooden letterpress block clack when a word is bumped out of alignment */
+	public playTypeKnock(intensity = 0.5): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastKnockAt < 46) return;
+		this.lastKnockAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const amp = Math.min(0.95, Math.max(0.15, intensity));
+		const freq = 620 + Math.random() * 240;
+
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(freq, t);
+		osc.frequency.exponentialRampToValueAtTime(freq * 0.52, t + 0.038);
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(amp * 0.14, t + 0.003);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.042);
+
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.045);
+	}
+
+	/** Quiet tidy click when a caretaker nudges a crooked word back into alignment */
+	public playTypeStraighten(): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		osc.type = 'sine';
+		osc.frequency.setValueAtTime(740, t);
+		osc.frequency.exponentialRampToValueAtTime(980, t + 0.032);
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.075, t + 0.004);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.042);
+
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.046);
+	}
+
+	/** Faint archival heavy-paper rustle when a mounted photograph peels up or settles flat */
+	public playPaperCurl(lifting: boolean): void {
+		if (this.muted) return;
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+
+		const t = ctx.currentTime;
+		const src = ctx.createBufferSource();
+		src.buffer = this.noiseBuffer;
+
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'bandpass';
+		filter.Q.value = 1.6;
+		filter.frequency.setValueAtTime(lifting ? 860 : 1850, t);
+		filter.frequency.exponentialRampToValueAtTime(lifting ? 2100 : 720, t + 0.24);
+
+		const gain = ctx.createGain();
+		gain.gain.setValueAtTime(0.0001, t);
+		gain.gain.linearRampToValueAtTime(lifting ? 0.11 : 0.085, t + 0.06);
+		gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.27);
+
+		src.connect(filter);
+		filter.connect(gain);
+		gain.connect(this.masterGain);
+		src.start(t, Math.random() * 0.6, 0.3);
+	}
+
+	/** Ultra-soft cloth/eraser brush swish as gallery caretakers scrub away wax */
+	public playClothScrub(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastScrubAt < 165) return;
+		this.lastScrubAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		this.triggerNoiseBurst(ctx, t, 1380 + Math.random() * 480, 1.35, 0.065, 0.095);
+	}
+
+	public destroy(): void {
+		this.endWaxStroke();
+		try {
+			this.waxSource?.stop();
+		} catch {
+			// Ignore
+		}
+		this.waxSource = null;
+		this.waxFilter = null;
+		this.waxGain = null;
+		if (this.ctx) {
+			this.ctx.close().catch(() => {});
+			this.ctx = null;
+		}
+	}
+
+	private bumpWaxIdleTimer(): void {
+		if (this.waxIdleTimer !== null) {
+			window.clearTimeout(this.waxIdleTimer);
+		}
+		this.waxIdleTimer = window.setTimeout(() => {
+			if (this.ctx && this.waxGain) {
+				this.waxGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.035);
+			}
+		}, 90);
+	}
+
+	private triggerNoiseBurst(
+		ctx: AudioContext,
+		startTime: number,
+		freq: number,
+		q: number,
+		peakGain: number,
+		duration: number
+	): void {
+		if (!this.noiseBuffer || !this.masterGain) return;
+		const src = ctx.createBufferSource();
+		src.buffer = this.noiseBuffer;
+
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'bandpass';
+		filter.frequency.value = freq;
+		filter.Q.value = q;
+
+		const gain = ctx.createGain();
+		gain.gain.setValueAtTime(0.0001, startTime);
+		gain.gain.linearRampToValueAtTime(peakGain, startTime + Math.min(0.008, duration * 0.2));
+		gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+		src.connect(filter);
+		filter.connect(gain);
+		gain.connect(this.masterGain);
+		src.start(startTime, Math.random() * 1.1, duration + 0.02);
+	}
+
+	private ensureContext(): AudioContext | null {
+		if (this.ctx) return this.ctx;
+		if (typeof window === 'undefined') return null;
+
+		const AudioCtx =
+			window.AudioContext ||
+			(window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+		if (!AudioCtx) return null;
+
+		try {
+			const ctx = new AudioCtx();
+			const master = ctx.createGain();
+			master.gain.value = this.muted ? 0 : 0.24;
+			master.connect(ctx.destination);
+
+			// Pre-compute 2s soft pink-ish filtered noise buffer once
+			const length = Math.floor(ctx.sampleRate * 2);
+			const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+			const data = buffer.getChannelData(0);
+			let b0 = 0;
+			let b1 = 0;
+			let b2 = 0;
+			for (let i = 0; i < length; i++) {
+				const white = Math.random() * 2 - 1;
+				b0 = 0.997 * b0 + white * 0.029;
+				b1 = 0.985 * b1 + white * 0.032;
+				b2 = 0.95 * b2 + white * 0.048;
+				data[i] = (b0 + b1 + b2 + white * 0.18) * 1.45;
+			}
+
+			this.ctx = ctx;
+			this.masterGain = master;
+			this.noiseBuffer = buffer;
+			return ctx;
+		} catch {
+			return null;
+		}
+	}
+
+	private getReadyContext(): AudioContext | null {
+		const ctx = this.ensureContext();
+		if (!ctx) return null;
+		if (ctx.state === 'suspended') {
+			ctx.resume().catch(() => {});
+		}
+		return ctx;
+	}
+}
