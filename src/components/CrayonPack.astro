@@ -1552,8 +1552,13 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}, 12000);
 		}
 
+		let nailDetachedAt = 0;
+		let nailClickBlockedUntil = 0;
+
 		function rehangRig() {
 			if (!rope.isDetached()) return;
+			const now = performance.now();
+			if (now < nailClickBlockedUntil || now - nailDetachedAt < 450) return;
 			foley.unlock();
 			rope.rehangNail();
 		}
@@ -1698,6 +1703,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		let suppressNextNailClick = false;
 
 		function triggerNailPop(vx: number, vy: number) {
+			nailDetachedAt = performance.now();
+			nailClickBlockedUntil = nailDetachedAt + 450;
 			foley.playNailPop();
 			threadRenderer.spawnPlasterFlecks(13, 1.45);
 			if (isOpen) {
@@ -1775,9 +1782,13 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			if (progress >= 1) {
 				nailDrag.popped = true;
 				suppressNextNailClick = true;
-				window.setTimeout(() => {
-					suppressNextNailClick = false;
-				}, 120);
+				try {
+					if (nailHandle.hasPointerCapture(e.pointerId)) {
+						nailHandle.releasePointerCapture(e.pointerId);
+					}
+				} catch {
+					// Ignore
+				}
 				triggerNailPop(nailDrag.vx * 0.55 - 2.5, nailDrag.vy * 0.45 + 1.5);
 			}
 		});
@@ -1797,7 +1808,14 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				// Ignore
 			}
 
-			if (!wasPopped) {
+			if (wasPopped) {
+				// Block any synthetic click fired right on release so the fallen rig stays on the floor
+				suppressNextNailClick = true;
+				nailClickBlockedUntil = performance.now() + 350;
+				window.setTimeout(() => {
+					suppressNextNailClick = false;
+				}, 350);
+			} else {
 				if (Math.hypot(dx, dy) > 6) {
 					suppressNextNailClick = true;
 					window.setTimeout(() => {
@@ -1811,6 +1829,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 
 		nailHandle.addEventListener('pointerup', finishNailDrag);
 		nailHandle.addEventListener('pointercancel', finishNailDrag);
+		window.addEventListener('pointerup', finishNailDrag);
+		window.addEventListener('pointercancel', finishNailDrag);
 
 		nailHandle.addEventListener('click', () => {
 			if (suppressNextNailClick) return;
