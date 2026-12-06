@@ -114,12 +114,6 @@ interface WaxStroke {
 	maxY: number;
 }
 
-interface RGB {
-	r: number;
-	g: number;
-	b: number;
-}
-
 const TILE_HEIGHT = 1024;
 const TOOTH_SIZE = 256;
 const TOOTH_MASK = TOOTH_SIZE - 1;
@@ -201,6 +195,23 @@ function buildPaperTooth(): Float32Array {
 	return field;
 }
 
+export interface RGB {
+	r: number;
+	g: number;
+	b: number;
+}
+
+export interface RawPigmentStroke {
+	id: number;
+	stickId: string;
+	pigment: string;
+	rgb: RGB;
+	isLight: boolean;
+	points: ReadonlyArray<{ dx: number; y: number; weight: number }>;
+	minY: number;
+	maxY: number;
+}
+
 export interface WaxEngineState {
 	strokeCount: number;
 	activeStickId: string | null;
@@ -214,12 +225,24 @@ export interface WaxStrokePath {
 	points: Array<{ dx: number; y: number }>;
 	minY: number;
 	maxY: number;
+	/** Optional custom scrub radius so wide melted trails & halos are 100% physically erased */
+	eraseRadius?: number;
 }
 
 export interface WaxEngineCallbacks {
-	onStrokeStart?: (isEraser: boolean) => void;
-	onStrokeMove?: (velocityPxPerMs: number, isEraser: boolean, pageX: number, pageY: number) => void;
+	onStrokeStart?: (isEraser: boolean, stickId?: string, pageX?: number, pageY?: number, weight?: number) => void;
+	onStrokeMove?: (
+		velocityPxPerMs: number,
+		isEraser: boolean,
+		pageX: number,
+		pageY: number,
+		stickId?: string,
+		weight?: number
+	) => void;
 	onStrokeEnd?: () => void;
+	onStrokeRemoved?: (strokeId: number) => void;
+	onTilesRebuilt?: () => void;
+	onClear?: () => void;
 }
 
 interface ActiveExternalStroke {
@@ -302,6 +325,84 @@ export class WaxPaperEngine {
 		return this.getCenterX();
 	}
 
+	public getStageElement(): HTMLElement {
+		return this.stage;
+	}
+
+	public getStageBounds(): { width: number; height: number; centerX: number } {
+		return {
+			width: this.stageWidth,
+			height: this.stageHeight,
+			centerX: this.getCenterX(),
+		};
+	}
+
+	public getStickById(stickId: string): WaxStick | null {
+		return this.sticksById.get(stickId) ?? null;
+	}
+
+	public getRgbById(stickId: string): RGB | null {
+		return this.rgbById.get(stickId) ?? null;
+	}
+
+	/** Sample the seamless 256x256 cotton-rag paper-tooth heightmap at document world coordinates */
+	public samplePaperTooth(worldX: number, worldY: number): number {
+		return this.sampleTooth(worldX, worldY);
+	}
+
+	/** Return full non-eraser pigment strokes for progressive water dissolution & drip physics */
+	public getRawPigmentStrokes(): RawPigmentStroke[] {
+		const out: RawPigmentStroke[] = [];
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (!stick || stick.isEraser || s.points.length === 0) continue;
+			const rgb = this.rgbById.get(s.stickId);
+			if (!rgb) continue;
+			out.push({
+				id: s.id,
+				stickId: s.stickId,
+				pigment: stick.pigment,
+				rgb,
+				isLight: Boolean(stick.isLight),
+				points: s.points,
+				minY: s.minY,
+				maxY: s.maxY,
+			});
+		}
+		return out;
+	}
+
+	/**
+	 * Run a custom z:2 Retina drawing callback across all document tiles overlapping [minY, maxY].
+	 * Keeps all melted pigment, watercolor halos, and drips strictly on the z:2 wax layer.
+	 */
+	public withTilesInYRange(
+		minY: number,
+		maxY: number,
+		createIfMissing: boolean,
+		fn: (ctx: CanvasRenderingContext2D, tileTop: number, tileHeight: number) => void
+	): void {
+		if (createIfMissing) {
+			this.syncStageDimensions();
+		}
+		const minTile = Math.max(0, Math.floor(minY / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor(maxY / TILE_HEIGHT));
+		for (let t = minTile; t <= maxTile; t++) {
+			const tile = createIfMissing ? this.getOrCreateTile(t) : this.tiles.get(t);
+			if (!tile) continue;
+			fn(tile.ctx, t * TILE_HEIGHT, TILE_HEIGHT);
+		}
+	}
+
+	/** Remove empty canvas tile elements once all strokes & drips have been physically scrubbed clean */
+	public pruneEmptyTiles(): void {
+		if (this.strokes.length > 0 || this.tiles.size === 0) return;
+		for (const tile of this.tiles.values()) {
+			tile.canvas.remove();
+		}
+		this.tiles.clear();
+	}
+
 	/** Return center-relative polylines of all visible pigment strokes for helpers to trace continuously */
 	public getStrokePaths(): WaxStrokePath[] {
 		const cx = this.getCenterX();
@@ -342,6 +443,7 @@ export class WaxPaperEngine {
 		const idx = this.strokes.findIndex((s) => s.id === strokeId);
 		if (idx === -1) return;
 		this.strokes.splice(idx, 1);
+		this.callbacks?.onStrokeRemoved?.(strokeId);
 		this.emitState();
 	}
 
@@ -489,22 +591,44 @@ export class WaxPaperEngine {
 	}
 
 	/**
-	 * When water splashes over existing wax strokes, bleed a faint murky halo
-	 * around nearby pigment points so water visibly makes a damp waxy mess!
+	 * Stamp a tiny stubborn pooled watercolor drip-bottom bead left behind by a hasty
+	 * Wave 1 helper, giving the Wave 2 detail-inspector a real visible drop to polish off!
 	 */
-	public bleedNearPoint(pageX: number, pageY: number, radius: number): void {
-		const cx = this.getCenterX();
-		for (const s of this.strokes) {
-			const stick = this.sticksById.get(s.stickId);
-			if (!stick || stick.isEraser) continue;
-			if (s.maxY < pageY - radius || s.minY > pageY + radius) continue;
-			for (let i = 0; i < s.points.length; i += 4) {
-				const px = cx + s.points[i].dx;
-				const py = s.points[i].y;
-				if (Math.hypot(px - pageX, py - pageY) <= radius) {
-					this.stampResidueSmudge(px + (this.caretakerRng() - 0.5) * 14, py + 6 + this.caretakerRng() * 14, stick.pigment);
-				}
-			}
+	public stampPooledBeadResidue(pageX: number, pageY: number, pigmentHex: string): void {
+		this.syncStageDimensions();
+		const rgb = hexToRgb(pigmentHex);
+		const radius = 7.5;
+		const minTile = Math.max(0, Math.floor((pageY - radius - 6) / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor((pageY + radius + 6) / TILE_HEIGHT));
+		const darkR = Math.max(0, Math.round(rgb.r * 0.72));
+		const darkG = Math.max(0, Math.round(rgb.g * 0.72));
+		const darkB = Math.max(0, Math.round(rgb.b * 0.72));
+
+		for (let t = minTile; t <= maxTile; t++) {
+			const tile = this.getOrCreateTile(t);
+			if (!tile) continue;
+			const top = t * TILE_HEIGHT;
+			const ctx = tile.ctx;
+			const ly = pageY - top;
+			ctx.save();
+			// Soft translucent watercolor drop body
+			const grad = ctx.createRadialGradient(pageX, ly - 1.2, 0.8, pageX, ly + 0.8, radius);
+			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.34)`);
+			grad.addColorStop(0.68, `rgba(${rgb.r},${rgb.g},${rgb.b},0.56)`);
+			grad.addColorStop(0.92, `rgba(${darkR},${darkG},${darkB},0.64)`);
+			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0)`);
+			ctx.fillStyle = grad;
+			ctx.beginPath();
+			ctx.ellipse(pageX, ly, radius * 0.86, radius * 1.06, 0, 0, Math.PI * 2);
+			ctx.fill();
+
+			// Crisp capillary pigment tide-rim along the lower belly
+			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},0.52)`;
+			ctx.lineWidth = 1.25;
+			ctx.beginPath();
+			ctx.arc(pageX, ly + 0.6, radius * 0.72, Math.PI * 0.14, Math.PI * 0.86);
+			ctx.stroke();
+			ctx.restore();
 		}
 	}
 
@@ -546,7 +670,7 @@ export class WaxPaperEngine {
 		};
 		this.externalStrokes.set(stickId, channel);
 		this.stampNib(pageX, pageY, 0, weight, stick, rng);
-		this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser));
+		this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser), stickId, pageX, pageY, weight);
 	}
 
 	/** Continue an active physical-crayon stroke at document coordinates (pageX, pageY) */
@@ -591,7 +715,7 @@ export class WaxPaperEngine {
 
 		channel.lastPoint = { x: pageX, y: pageY, time: now, weight };
 		channel.lastMid = { x: midX, y: midY };
-		this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), pageX, pageY);
+		this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), pageX, pageY, stickId, weight);
 	}
 
 	/** Commit and finish an active physical-crayon stroke */
@@ -633,9 +757,11 @@ export class WaxPaperEngine {
 		const removed = this.strokes.pop();
 		if (!removed) return;
 
+		this.callbacks?.onStrokeRemoved?.(removed.id);
 		const startTile = Math.max(0, Math.floor((removed.minY - 36) / TILE_HEIGHT));
 		const endTile = Math.max(0, Math.floor((removed.maxY + 36) / TILE_HEIGHT));
 		this.rebuildTiles(startTile, endTile);
+		this.callbacks?.onTilesRebuilt?.();
 		this.emitState();
 	}
 
@@ -647,6 +773,7 @@ export class WaxPaperEngine {
 			tile.canvas.remove();
 		}
 		this.tiles.clear();
+		this.callbacks?.onClear?.();
 		this.emitState();
 	}
 
@@ -771,7 +898,7 @@ export class WaxPaperEngine {
 		const stick = this.sticksById.get(stroke.stickId);
 		if (stick && this.currentRng) {
 			this.stampNib(x, y, 0, pressure, stick, this.currentRng);
-			this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser));
+			this.callbacks?.onStrokeStart?.(Boolean(stick.isEraser), stick.id, x, y, pressure);
 		}
 	};
 
@@ -826,7 +953,7 @@ export class WaxPaperEngine {
 
 			this.lastPoint = { x, y, time: now, weight };
 			this.lastMid = { x: midX, y: midY };
-			this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), x, y);
+			this.callbacks?.onStrokeMove?.(velocity, Boolean(stick.isEraser), x, y, stick.id, weight);
 		}
 	};
 
@@ -1120,6 +1247,7 @@ export class WaxPaperEngine {
 		for (const stroke of this.strokes) {
 			this.replayStroke(stroke, cx);
 		}
+		this.callbacks?.onTilesRebuilt?.();
 	}
 }
 

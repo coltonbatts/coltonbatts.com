@@ -23,6 +23,8 @@ export class TactileFoleyEngine {
 	private lastMopAt = 0;
 	private lastKnockAt = 0;
 	private lastRattleAt = 0;
+	private lastDripAt = 0;
+	private lastTrickleAt = 0;
 
 	public isMuted(): boolean {
 		return this.muted;
@@ -494,6 +496,53 @@ export class TactileFoleyEngine {
 
 		const t = ctx.currentTime;
 		this.triggerNoiseBurst(ctx, t, 880 + Math.random() * 340, 1.8, 0.08, 0.11);
+	}
+
+	/** Whisper-quiet wet pigment drip / droplet coalescence cue (sparsely throttled) */
+	public playPigmentDrip(intensity = 0.45): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastDripAt < 230) return;
+		this.lastDripAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const amp = Math.min(0.85, Math.max(0.15, intensity));
+		const base = 520 + Math.random() * 320;
+
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		osc.type = 'sine';
+		osc.frequency.setValueAtTime(base, t);
+		osc.frequency.exponentialRampToValueAtTime(base * 1.68, t + 0.038);
+
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(amp * 0.058, t + 0.004);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.044);
+
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.048);
+
+		// Tiny capillary damp paper hiss accompanying the drop release
+		this.triggerNoiseBurst(ctx, t + 0.003, 1550 + Math.random() * 450, 2.4, amp * 0.028, 0.048);
+	}
+
+	/** Ultra-subtle damp-paper trickle texture while melted pigment runs slide down cockled valleys */
+	public playWetTrickle(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastTrickleAt < 580) return;
+		this.lastTrickleAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		this.triggerNoiseBurst(ctx, t, 1180 + Math.random() * 420, 2.6, 0.032, 0.11);
 	}
 
 	public destroy(): void {

@@ -338,6 +338,10 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		pointer-events: none;
 	}
 
+	:global(.wax-melt-live[hidden]) {
+		display: none;
+	}
+
 	:global(body.is-crayon-active main),
 	:global(body.is-crayon-active footer) {
 		pointer-events: none;
@@ -1129,6 +1133,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	import { KnockableTypeEngine } from '../lib/wax-paper/knockable-type';
 	import { GalleryCaretakers } from '../lib/wax-paper/caretakers';
 	import { WaterSpillEngine } from '../lib/wax-paper/water-spill';
+	import { PigmentMeltEngine } from '../lib/wax-paper/pigment-melt';
 
 	const rig = document.querySelector<HTMLElement>('[data-wax-rig]');
 	const hanger = document.querySelector<HTMLElement>('[data-wax-hanger]');
@@ -1517,6 +1522,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			},
 		});
 
+		let pigmentMelt: PigmentMeltEngine | null = null;
+
 		const engine = new WaxPaperEngine(
 			stage,
 			({ strokeCount, activeStickId }) => {
@@ -1526,16 +1533,31 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				updateSwatch(heldStickId ?? hoveredStickId ?? activeStickId);
 			},
 			{
-				onStrokeStart(isEraser) {
+				onStrokeStart(isEraser, stickId, pageX, pageY, weight) {
 					if (caretakers.isRunningAutonomously()) caretakers.recallPolitely();
 					foley.startWaxStroke(isEraser);
+					if (!isEraser && stickId && pageX !== undefined && pageY !== undefined) {
+						pigmentMelt?.onWetStrokePoint(stickId, pageX, pageY, weight);
+					}
 				},
-				onStrokeMove(velocity, isEraser) {
+				onStrokeMove(velocity, isEraser, pageX, pageY, stickId, weight) {
 					foley.updateWaxStroke(velocity, isEraser);
+					if (!isEraser && stickId) {
+						pigmentMelt?.onWetStrokePoint(stickId, pageX, pageY, weight);
+					}
 				},
 				onStrokeEnd() {
 					foley.endWaxStroke();
 					scheduleAutonomousCaretakers();
+				},
+				onStrokeRemoved(strokeId) {
+					pigmentMelt?.onStrokeRemoved(strokeId);
+				},
+				onTilesRebuilt() {
+					pigmentMelt?.replayOnTiles();
+				},
+				onClear() {
+					pigmentMelt?.clearImmediate();
 				},
 			}
 		);
@@ -1572,6 +1594,24 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}
 		);
 
+		pigmentMelt = new PigmentMeltEngine(engine, waterEngine, reducedMql.matches, {
+			onDripBreakaway(intensity) {
+				foley.playPigmentDrip(intensity);
+			},
+			onDripCoalesce(intensity) {
+				foley.playPigmentDrip(Math.min(0.9, intensity + 0.15));
+			},
+			onTrickleTick() {
+				foley.playWetTrickle();
+			},
+			onWetStrokeDrip() {
+				scheduleAutonomousCaretakers(3400);
+			},
+		});
+
+		waterEngine.setBeadPigmentProbe((pageX, pageY, vy) => pigmentMelt?.probePigmentAt(pageX, pageY, vy) ?? null);
+		waterEngine.setOnMopArea((pageX, pageY, radiusPx) => pigmentMelt?.notifyMoppedArea(pageX, pageY, radiusPx));
+
 		// Quietly preload the studio clear-water plates on Wash hover/focus or after initial settle
 		washBtn?.addEventListener('pointerenter', () => waterEngine.preloadAssets(), { once: true, passive: true });
 		washBtn?.addEventListener('focus', () => waterEngine.preloadAssets(), { once: true });
@@ -1582,6 +1622,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			waxEngine: engine,
 			typeEngine,
 			waterEngine,
+			pigmentMelt,
 			reducedMotion: reducedMql.matches,
 			callbacks: {
 				onPrintLift(lifting) {
@@ -1606,6 +1647,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			const hasMessToTidy =
 				engine.getTotalDrawnPoints() >= 14 ||
 				engine.getStrokeCount() >= 2 ||
+				(pigmentMelt?.getUncleanedCount() ?? 0) > 0 ||
 				typeEngine.getDisplacedCount() >= 1 ||
 				waterEngine.hasWater();
 			if (!hasMessToTidy) return;
@@ -1627,6 +1669,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				const stillMessy =
 					engine.getTotalDrawnPoints() >= 14 ||
 					engine.getStrokeCount() >= 2 ||
+					(pigmentMelt?.getUncleanedCount() ?? 0) > 0 ||
 					typeEngine.getDisplacedCount() >= 1 ||
 					waterEngine.hasWater() ||
 					caretakers.hasPendingResidues();
@@ -2103,31 +2146,41 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		washBtn?.addEventListener('click', () => {
 			foley.unlock();
 
-			// Under prefers-reduced-motion, clean calmly without pouring animation
-			if (reducedMql.matches) {
-				caretakers.finishImmediately();
-				return;
-			}
-
-			// Pour an actual visible liquid waterfall straight down from beneath the "Wash" button!
 			const btnRect = washBtn.getBoundingClientRect();
 			const headerEl = document.querySelector<HTMLElement>('.lux-header');
 			const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : btnRect.bottom;
 			const originX = btnRect.left + btnRect.width * 0.5;
 			const originY = Math.max(48, headerBottom - 1);
 
+			// Under prefers-reduced-motion, apply a calm static watercolor-softened wash,
+			// then let caretakers cleanly settle everything back to pristine without animation.
+			if (reducedMql.matches) {
+				waterEngine.pourFromTop(originX, originY, true);
+				pigmentMelt?.applyStaticReducedMotionWash();
+				if (idleCaretakerTimer !== null) {
+					window.clearTimeout(idleCaretakerTimer);
+				}
+				idleCaretakerTimer = window.setTimeout(() => {
+					idleCaretakerTimer = null;
+					caretakers.startCleanup(true);
+				}, 1800);
+				return;
+			}
+
+			// Pour an actual visible liquid waterfall straight down from beneath the "Wash" button!
 			foley.playWaterPour();
 			waterEngine.pourFromTop(originX, originY, false);
-			engine.bleedNearPoint(originX + window.scrollX, originY + window.scrollY + 260, 420);
+			pigmentMelt?.notifyWaterPoured();
 
 			// The waterfall splashing past the right gutter startles the hanging DRAW box!
 			if (!isMobile()) {
 				rope.impulse(-4.8, 4.0, -0.38);
 			}
 
-			// Give the visitor ~2.1s to watch the physical water pour, splash & wrinkle the sheet
-			// before the tiny helpers rush out with blotting towels to dry it!
-			scheduleAutonomousCaretakers(2100);
+			// Give the visitor ~2.8s when crayon marks are present so they can watch the water splash,
+			// pigment melt, cockled-valley drips, and wet-into-wet color mixing before helpers emerge!
+			const hasPigmentMarks = engine.getTotalDrawnPoints() > 0 || engine.getStrokeCount() > 0;
+			scheduleAutonomousCaretakers(hasPigmentMarks ? 2800 : 2100);
 		});
 
 		soundBtn.addEventListener('click', () => {
@@ -2171,6 +2224,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				const swayX = Math.sin(now * 0.008) * Math.min(3.2, Math.abs(vel) * 1.55) + vel * 0.7;
 				const bobY = Math.max(-6.0, Math.min(6.0, vel * 2.4));
 				rope.impulse(swayX * scale, bobY * scale, swayX * 0.048 * scale);
+				pigmentMelt?.applyScrollImpulse(vel);
 			},
 			{ passive: true }
 		);
@@ -2199,6 +2253,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			rope.setReducedMotion(reduced);
 			typeEngine.setReducedMotion(reduced);
 			caretakers.setReducedMotion(reduced);
+			pigmentMelt?.setReducedMotion(reduced);
 		});
 		syncMobileScrollDock();
 

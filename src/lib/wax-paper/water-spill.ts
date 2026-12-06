@@ -5,6 +5,23 @@ export interface WetSpot {
 	radius: number;
 }
 
+export interface SurfaceGradientSample {
+	/** Horizontal slope of 3D cockled paper heightField (positive = sloping up to the right) */
+	gx: number;
+	/** Vertical slope of 3D cockled paper heightField (positive = sloping up downward) */
+	gy: number;
+	/** Live water saturation [0..1] */
+	wetness: number;
+	/** Local cotton-rag fiber noise [0..1] */
+	fiber: number;
+}
+
+export interface BeadPigmentTint {
+	r: number;
+	g: number;
+	b: number;
+}
+
 export interface WaterAssetUrls {
 	pour: string;
 	wave: string;
@@ -69,6 +86,11 @@ interface SurfaceBead {
 	vy: number; // slow trickling rivulet speed (decays to 0 as bead clings)
 	trailY: number; // starting Y of shiny rivulet streak
 	alpha: number;
+	tintR: number;
+	tintG: number;
+	tintB: number;
+	tintAlpha: number;
+	lastProbeY: number;
 }
 
 interface DryWisp {
@@ -144,6 +166,8 @@ export class WaterSpillEngine {
 	private readonly onWetChange?: (wetness01: number) => void;
 	private readonly onSplashImpact?: (clientX: number, clientY: number, vx: number, vy: number) => void;
 	private readonly assetUrls: WaterAssetUrls;
+	private beadPigmentProbe: ((pageX: number, pageY: number, vy: number) => BeadPigmentTint | null) | null = null;
+	private onMopArea: ((pageX: number, pageY: number, radiusPx: number) => void) | null = null;
 
 	private readonly shadeBuf: HTMLCanvasElement;
 	private readonly sheenBuf: HTMLCanvasElement;
@@ -273,6 +297,109 @@ export class WaterSpillEngine {
 
 	public getAverageWetness(): number {
 		return this.lastAvgWet;
+	}
+
+	/** Register a pigment probe so trickling studio droplets pick up subtle color washes & trigger micro-drips */
+	public setBeadPigmentProbe(
+		probe: ((pageX: number, pageY: number, vy: number) => BeadPigmentTint | null) | null
+	): void {
+		this.beadPigmentProbe = probe;
+	}
+
+	/** Register a callback invoked whenever a helper blots/dries a wet paper area */
+	public setOnMopArea(cb: ((pageX: number, pageY: number, radiusPx: number) => void) | null): void {
+		this.onMopArea = cb;
+	}
+
+	/** Sample live bilinear water saturation [0..1] at document coordinates (pageX, pageY) */
+	public sampleWetness(pageX: number, pageY: number): number {
+		if (!this.active || this.viewW <= 0 || this.viewH <= 0) return 0;
+		const u = (pageX - window.scrollX) / this.viewW;
+		const v = (pageY - this.anchorScrollY) / this.viewH;
+		if (u < 0 || u > 1 || v < 0 || v > 1) return 0;
+		return this.sampleGridBilinear(this.wetness, u, v);
+	}
+
+	/**
+	 * Sample the local 3D cockled paper surface slope (gx, gy), live wetness, and cotton-rag
+	 * fiber noise at document coordinates (pageX, pageY) so pigment drips physically steer
+	 * into the exact wet valleys and creases currently rendered on the sheet.
+	 */
+	public sampleSurfaceGradient(pageX: number, pageY: number): SurfaceGradientSample {
+		if (!this.active || this.viewW <= 0 || this.viewH <= 0) {
+			return { gx: 0, gy: 0, wetness: 0, fiber: 0.5 };
+		}
+		const u = (pageX - window.scrollX) / this.viewW;
+		const v = (pageY - this.anchorScrollY) / this.viewH;
+		if (u < 0 || u > 1 || v < 0 || v > 1) {
+			return { gx: 0, gy: 0, wetness: 0, fiber: 0.5 };
+		}
+
+		const wetness = this.sampleGridBilinear(this.wetness, u, v);
+		const fiber = this.sampleGridBilinear(this.fiberNoise, u, v);
+
+		const stepU = 2 / (GRID_W - 1);
+		const stepV = 2 / (GRID_H - 1);
+		const hL = this.sampleEffectiveHeight(Math.max(0, u - stepU), v);
+		const hR = this.sampleEffectiveHeight(Math.min(1, u + stepU), v);
+		const hU = this.sampleEffectiveHeight(u, Math.max(0, v - stepV));
+		const hD = this.sampleEffectiveHeight(u, Math.min(1, v + stepV));
+
+		return {
+			gx: (hR - hL) * 0.5,
+			gy: (hD - hU) * 0.5,
+			wetness,
+			fiber,
+		};
+	}
+
+	private sampleGridBilinear(grid: Float32Array, u: number, v: number): number {
+		const fx = Math.max(0, Math.min(GRID_W - 1, u * (GRID_W - 1)));
+		const fy = Math.max(0, Math.min(GRID_H - 1, v * (GRID_H - 1)));
+		const x0 = Math.floor(fx);
+		const y0 = Math.floor(fy);
+		const x1 = Math.min(GRID_W - 1, x0 + 1);
+		const y1 = Math.min(GRID_H - 1, y0 + 1);
+		const tx = fx - x0;
+		const ty = fy - y0;
+
+		const i00 = y0 * GRID_W + x0;
+		const i10 = y0 * GRID_W + x1;
+		const i01 = y1 * GRID_W + x0;
+		const i11 = y1 * GRID_W + x1;
+
+		const top = grid[i00] + (grid[i10] - grid[i00]) * tx;
+		const bot = grid[i01] + (grid[i11] - grid[i01]) * tx;
+		return top + (bot - top) * ty;
+	}
+
+	private sampleEffectiveHeight(u: number, v: number): number {
+		const fx = Math.max(0, Math.min(GRID_W - 1, u * (GRID_W - 1)));
+		const fy = Math.max(0, Math.min(GRID_H - 1, v * (GRID_H - 1)));
+		const x0 = Math.floor(fx);
+		const y0 = Math.floor(fy);
+		const x1 = Math.min(GRID_W - 1, x0 + 1);
+		const y1 = Math.min(GRID_H - 1, y0 + 1);
+		const tx = fx - x0;
+		const ty = fy - y0;
+
+		const evalAt = (idx: number): number => {
+			// Use actual 3D cockled heightField, blending a subtle early-wetness crease cue
+			// while cellulose fibers are still swelling in the first ~300ms after splash.
+			const c = this.cockle[idx];
+			const w = this.wetness[idx];
+			const eff = Math.max(c, w * 0.34);
+			return this.baseRipple[idx] * eff;
+		};
+
+		const h00 = evalAt(y0 * GRID_W + x0);
+		const h10 = evalAt(y0 * GRID_W + x1);
+		const h01 = evalAt(y1 * GRID_W + x0);
+		const h11 = evalAt(y1 * GRID_W + x1);
+
+		const top = h00 + (h10 - h00) * tx;
+		const bot = h01 + (h11 - h01) * tx;
+		return top + (bot - top) * ty;
 	}
 
 	public getMaxWetness(): number {
@@ -541,6 +668,7 @@ export class WaterSpillEngine {
 		}
 
 		if (driedAny) {
+			this.onMopArea?.(pageX, pageY, radiusPx);
 			if (this.dryWisps.length < 24 && Math.random() < 0.35) {
 				this.dryWisps.push({
 					x: clientX + (Math.random() - 0.5) * 18,
@@ -773,6 +901,7 @@ export class WaterSpillEngine {
 						const by = Math.max(88, Math.min(this.viewH - 42, b.cy + Math.sin(angle) * b.maxRadiusY * rad * 0.72));
 						const trickling = Math.random() < 0.46;
 						const docY = by + this.anchorScrollY;
+						const initialTint = this.beadPigmentProbe?.(bx + window.scrollX, docY, trickling ? 24 : 0) ?? null;
 						this.surfaceBeads.push({
 							x: bx,
 							y: docY,
@@ -783,6 +912,11 @@ export class WaterSpillEngine {
 							vy: trickling ? 18 + Math.random() * 28 : 0,
 							trailY: docY,
 							alpha: 0.88,
+							tintR: initialTint ? initialTint.r : 0,
+							tintG: initialTint ? initialTint.g : 0,
+							tintB: initialTint ? initialTint.b : 0,
+							tintAlpha: initialTint ? 0.28 : 0,
+							lastProbeY: docY,
 						});
 					}
 				}
@@ -832,6 +966,23 @@ export class WaterSpillEngine {
 					if (this.wetness[idx] < 0.55) {
 						this.wetness[idx] = Math.min(0.65, this.wetness[idx] + dt * 0.35);
 						this.gridDirty = true;
+					}
+					if (this.beadPigmentProbe && Math.abs(b.y - b.lastProbeY) >= 8) {
+						b.lastProbeY = b.y;
+						const tint = this.beadPigmentProbe(b.x + window.scrollX, b.y, b.vy);
+						if (tint) {
+							if (b.tintAlpha < 0.02) {
+								b.tintR = tint.r;
+								b.tintG = tint.g;
+								b.tintB = tint.b;
+								b.tintAlpha = 0.26;
+							} else {
+								b.tintR = b.tintR * 0.65 + tint.r * 0.35;
+								b.tintG = b.tintG * 0.65 + tint.g * 0.35;
+								b.tintB = b.tintB * 0.65 + tint.b * 0.35;
+								b.tintAlpha = Math.min(0.42, b.tintAlpha + 0.08);
+							}
+						}
 					}
 				} else {
 					b.vy = 0;
@@ -1029,8 +1180,16 @@ export class WaterSpillEngine {
 			const startY = b.trailY - window.scrollY;
 			if (cy - startY > 5) {
 				const trailGrad = ctx.createLinearGradient(b.x, startY, b.x, cy);
-				trailGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-				trailGrad.addColorStop(1, `rgba(255, 255, 255, ${(0.28 * b.alpha).toFixed(3)})`);
+				if (b.tintAlpha > 0.03) {
+					const tr = Math.round(b.tintR);
+					const tg = Math.round(b.tintG);
+					const tb = Math.round(b.tintB);
+					trailGrad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+					trailGrad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, ${(0.22 * b.tintAlpha * b.alpha).toFixed(3)})`);
+				} else {
+					trailGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+					trailGrad.addColorStop(1, `rgba(255, 255, 255, ${(0.28 * b.alpha).toFixed(3)})`);
+				}
 				ctx.strokeStyle = trailGrad;
 				ctx.lineWidth = Math.max(1.2, b.size * 0.14);
 				ctx.lineCap = 'round';
@@ -1038,6 +1197,20 @@ export class WaterSpillEngine {
 				ctx.moveTo(b.x, startY);
 				ctx.lineTo(b.x, cy);
 				ctx.stroke();
+			}
+			if (b.tintAlpha > 0.03) {
+				const tr = Math.round(b.tintR);
+				const tg = Math.round(b.tintG);
+				const tb = Math.round(b.tintB);
+				const rad = b.size * 0.42;
+				const tintGrad = ctx.createRadialGradient(b.x, cy + rad * 0.12, rad * 0.1, b.x, cy, rad);
+				tintGrad.addColorStop(0, `rgba(${tr}, ${tg}, ${tb}, ${(b.tintAlpha * b.alpha * 0.85).toFixed(3)})`);
+				tintGrad.addColorStop(0.7, `rgba(${tr}, ${tg}, ${tb}, ${(b.tintAlpha * b.alpha * 0.45).toFixed(3)})`);
+				tintGrad.addColorStop(1, `rgba(${tr}, ${tg}, ${tb}, 0)`);
+				ctx.fillStyle = tintGrad;
+				ctx.beginPath();
+				ctx.ellipse(b.x, cy, rad * 0.92, rad * 1.05, b.rotation, 0, Math.PI * 2);
+				ctx.fill();
 			}
 			this.drawPhotoDroplet(ctx, b.x, cy, b.size, b.dropIdx, b.rotation, b.alpha);
 		}

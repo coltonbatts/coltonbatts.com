@@ -1,6 +1,7 @@
-import type { WaxPaperEngine, WaxStrokePath } from './engine';
+import type { WaxPaperEngine } from './engine';
 import type { KnockableTypeEngine } from './knockable-type';
-import type { WaterSpillEngine, WetSpot } from './water-spill';
+import type { PigmentMeltEngine } from './pigment-melt';
+import type { WaterSpillEngine } from './water-spill';
 
 export interface CaretakerCallbacks {
 	onPrintLift?: (lifting: boolean) => void;
@@ -14,6 +15,7 @@ export interface CaretakerOptions {
 	waxEngine: WaxPaperEngine;
 	typeEngine: KnockableTypeEngine;
 	waterEngine?: WaterSpillEngine;
+	pigmentMelt?: PigmentMeltEngine;
 	reducedMotion: boolean;
 	callbacks?: CaretakerCallbacks;
 }
@@ -22,6 +24,9 @@ type HelperJob =
 	| {
 			kind: 'erase_stroke';
 			strokeId: number;
+			dripId?: number;
+			isDrip: boolean;
+			eraseRadius: number;
 			pigment: string;
 			points: Array<{ dx: number; y: number }>;
 			pointIndex: number;
@@ -186,6 +191,7 @@ export class GalleryCaretakers {
 	private readonly waxEngine: WaxPaperEngine;
 	private readonly typeEngine: KnockableTypeEngine;
 	private readonly waterEngine?: WaterSpillEngine;
+	private readonly pigmentMelt?: PigmentMeltEngine;
 	private readonly callbacks?: CaretakerCallbacks;
 
 	private reducedMotion: boolean;
@@ -209,6 +215,7 @@ export class GalleryCaretakers {
 		this.waxEngine = options.waxEngine;
 		this.typeEngine = options.typeEngine;
 		this.waterEngine = options.waterEngine;
+		this.pigmentMelt = options.pigmentMelt;
 		this.reducedMotion = options.reducedMotion;
 		this.callbacks = options.callbacks;
 
@@ -256,17 +263,27 @@ export class GalleryCaretakers {
 	 */
 	public startCleanup(autonomous = false): boolean {
 		const paths = this.waxEngine.getStrokePaths();
+		const dripPaths = this.pigmentMelt?.getCleanableDripPaths() ?? [];
 		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
 		const displacedWords = this.typeEngine.getDisplacedWords();
 		const hasResidues = this.pendingResidues.length > 0;
 
-		if (paths.length === 0 && wetSpots.length === 0 && displacedWords.length === 0 && !hasResidues) {
+		if (
+			paths.length === 0 &&
+			dripPaths.length === 0 &&
+			wetSpots.length === 0 &&
+			displacedWords.length === 0 &&
+			!hasResidues
+		) {
 			this.waxEngine.pruneOrphanEraserRecords();
+			this.waxEngine.pruneEmptyTiles();
+			this.pigmentMelt?.sleepIfClean();
 			return false;
 		}
 
 		if (this.reducedMotion) {
 			this.waxEngine.clear();
+			this.pigmentMelt?.clearImmediate();
 			this.waterEngine?.clearImmediate();
 			this.typeEngine.straightenAll(true);
 			this.pendingResidues = [];
@@ -284,12 +301,24 @@ export class GalleryCaretakers {
 		this.isAutonomousRun = autonomous;
 		this.currentWave = 1;
 
-		// Build real intact jobs (strokes stay intact polylines so nothing is ever skipped!)
+		// Build real intact jobs (strokes and melted drip trails stay intact polylines so nothing is ever skipped!)
 		const rawJobs: HelperJob[] = [];
 
-		// Choose up to 2 strokes where hasty Wave 1 helpers leave a tiny visible smear for Wave 2
-		const residueSlots = paths.length >= 2 ? 2 : paths.length === 1 ? 1 : 0;
+		// Prefer leaving 1–2 tiny stubborn pooled drip-bottom beads for the Wave 2 detail-inspector
+		// when melted drips exist; otherwise fall back to 1–2 stroke smears as before.
+		const totalPigmentJobs = paths.length + dripPaths.length;
+		const residueSlots = totalPigmentJobs >= 2 ? 2 : totalPigmentJobs === 1 ? 1 : 0;
 		let residuesPlanned = 0;
+
+		// Pick the longest melted drips first for Wave 2 pooled-bead residue payoff
+		const dripResidueIds = new Set<number>();
+		if (dripPaths.length > 0 && residueSlots > 0) {
+			const longestDrips = [...dripPaths].sort((a, b) => b.maxY - b.minY - (a.maxY - a.minY));
+			for (let i = 0; i < Math.min(residueSlots, longestDrips.length); i++) {
+				dripResidueIds.add(longestDrips[i].id);
+				residuesPlanned++;
+			}
+		}
 
 		for (let i = 0; i < paths.length; i++) {
 			const p = paths[i];
@@ -299,11 +328,31 @@ export class GalleryCaretakers {
 			rawJobs.push({
 				kind: 'erase_stroke',
 				strokeId: p.id,
+				isDrip: false,
+				eraseRadius: p.eraseRadius ?? 29,
 				pigment: p.pigment,
 				points: p.points.map((pt) => ({ ...pt })),
 				pointIndex: 0,
 				reachedStart: false,
 				leaveResidue,
+				lastEraseX: null,
+				lastEraseY: null,
+			});
+		}
+
+		for (const d of dripPaths) {
+			if (d.points.length === 0) continue;
+			rawJobs.push({
+				kind: 'erase_stroke',
+				strokeId: -d.id,
+				dripId: d.id,
+				isDrip: true,
+				eraseRadius: d.eraseRadius,
+				pigment: d.pigment,
+				points: d.points.map((pt) => ({ ...pt })),
+				pointIndex: 0,
+				reachedStart: false,
+				leaveResidue: dripResidueIds.has(d.id),
 				lastEraseX: null,
 				lastEraseY: null,
 			});
@@ -342,7 +391,7 @@ export class GalleryCaretakers {
 		if (rawJobs.length === 0) return false;
 
 		const mobile = window.innerWidth <= 768;
-		const totalComplexity = paths.length * 2 + wetSpots.length + displacedWords.length;
+		const totalComplexity = paths.length * 2 + dripPaths.length + wetSpots.length + displacedWords.length;
 		const desiredCount =
 			totalComplexity >= 8 ? (mobile ? 2 : 3) : totalComplexity >= 3 ? 2 : 1;
 
@@ -365,7 +414,7 @@ export class GalleryCaretakers {
 			holdTime: 0,
 		}));
 
-		// Also pick up any wet spots or knocked words that happened to appear during the pause
+		// Also pick up any wet spots or newly settled drips that appeared during the pause
 		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
 		for (const spot of wetSpots) {
 			jobs.push({
@@ -380,8 +429,27 @@ export class GalleryCaretakers {
 			});
 		}
 
+		const leftoverDrips = this.pigmentMelt?.getCleanableDripPaths() ?? [];
+		for (const d of leftoverDrips) {
+			if (d.points.length === 0) continue;
+			jobs.push({
+				kind: 'erase_stroke',
+				strokeId: -d.id,
+				dripId: d.id,
+				isDrip: true,
+				eraseRadius: d.eraseRadius,
+				pigment: d.pigment,
+				points: d.points.map((pt) => ({ ...pt })),
+				pointIndex: 0,
+				reachedStart: false,
+				leaveResidue: false,
+				lastEraseX: null,
+				lastEraseY: null,
+			});
+		}
+
 		this.currentWave = 2;
-		this.dispatchWave(jobs, spots.length >= 3 ? 2 : 1, true);
+		this.dispatchWave(jobs, jobs.length >= 4 ? 2 : 1, true);
 	}
 
 	private dispatchWave(rawJobs: HelperJob[], desiredCount: number, forceClothWardrobe: boolean): void {
@@ -437,9 +505,9 @@ export class GalleryCaretakers {
 			const orderedJobs = this.orderJobsNearest(jobs, homeX, homeY);
 			const totalDist = this.measureJobsDistance(orderedJobs, homeX, homeY);
 
-			// Keep speeds brisk and readable while guaranteeing EVERY stroke segment is physically traced
-			const walkSpeed = Math.max(330, Math.min(540, totalDist / 4.2));
-			const scrubSpeed = Math.max(240, Math.min(440, totalDist / 5.2));
+			// Keep speeds brisk and readable while guaranteeing EVERY stroke & melted drip is physically traced
+			const walkSpeed = Math.max(380, Math.min(820, totalDist / 2.9));
+			const scrubSpeed = Math.max(300, Math.min(720, totalDist / 3.4));
 
 			const baseWardrobe = forceClothWardrobe
 				? WARDROBES[1]
@@ -509,6 +577,7 @@ export class GalleryCaretakers {
 			this.residueTimer = null;
 		}
 		this.waxEngine.clear();
+		this.pigmentMelt?.clearImmediate();
 		this.waterEngine?.clearImmediate();
 		this.typeEngine.straightenAll(true);
 		this.pendingResidues = [];
@@ -548,57 +617,65 @@ export class GalleryCaretakers {
 	}
 
 	private orderJobsNearest(jobs: HelperJob[], startX: number, startY: number): HelperJob[] {
-		const remaining = [...jobs];
+		// Prioritize blotting wet zones first so active drips arrest in place before scrubbing trails!
+		const mopJobs = jobs.filter((j) => j.kind === 'mop_water');
+		const otherJobs = jobs.filter((j) => j.kind !== 'mop_water');
 		const ordered: HelperJob[] = [];
 		let cx = startX;
 		let cy = startY;
 
-		while (remaining.length > 0) {
-			let bestIdx = 0;
-			let bestDist = Infinity;
-			let reverseStroke = false;
+		const appendNearestGroup = (group: HelperJob[]) => {
+			const remaining = [...group];
+			while (remaining.length > 0) {
+				let bestIdx = 0;
+				let bestDist = Infinity;
+				let reverseStroke = false;
 
-			for (let i = 0; i < remaining.length; i++) {
-				const j = remaining[i];
-				if (j.kind === 'erase_stroke' && j.points.length > 1) {
-					const first = this.resolveStrokePt(j.points[0]);
-					const last = this.resolveStrokePt(j.points[j.points.length - 1]);
-					const dStart = Math.hypot(first.x - cx, first.y - cy);
-					const dEnd = Math.hypot(last.x - cx, last.y - cy);
-					const dMin = Math.min(dStart, dEnd);
-					if (dMin < bestDist) {
-						bestDist = dMin;
-						bestIdx = i;
-						reverseStroke = dEnd < dStart;
-					}
-				} else {
-					const pt = this.getJobAnchor(j);
-					const d = Math.hypot(pt.x - cx, pt.y - cy);
-					if (d < bestDist) {
-						bestDist = d;
-						bestIdx = i;
-						reverseStroke = false;
+				for (let i = 0; i < remaining.length; i++) {
+					const j = remaining[i];
+					if (j.kind === 'erase_stroke' && j.points.length > 1) {
+						const first = this.resolveStrokePt(j.points[0]);
+						const last = this.resolveStrokePt(j.points[j.points.length - 1]);
+						const dStart = Math.hypot(first.x - cx, first.y - cy);
+						const dEnd = Math.hypot(last.x - cx, last.y - cy);
+						const dMin = Math.min(dStart, dEnd);
+						if (dMin < bestDist) {
+							bestDist = dMin;
+							bestIdx = i;
+							// Keep drips tracing top-to-bottom when leaving a bottom pooled-bead residue
+							reverseStroke = !j.isDrip && dEnd < dStart;
+						}
+					} else {
+						const pt = this.getJobAnchor(j);
+						const d = Math.hypot(pt.x - cx, pt.y - cy);
+						if (d < bestDist) {
+							bestDist = d;
+							bestIdx = i;
+							reverseStroke = false;
+						}
 					}
 				}
-			}
 
-			const chosen = remaining.splice(bestIdx, 1)[0];
-			if (chosen.kind === 'erase_stroke' && reverseStroke) {
-				chosen.points.reverse();
-			}
-			ordered.push(chosen);
+				const chosen = remaining.splice(bestIdx, 1)[0];
+				if (chosen.kind === 'erase_stroke' && reverseStroke) {
+					chosen.points.reverse();
+				}
+				ordered.push(chosen);
 
-			if (chosen.kind === 'erase_stroke' && chosen.points.length > 0) {
-				const endPt = this.resolveStrokePt(chosen.points[chosen.points.length - 1]);
-				cx = endPt.x;
-				cy = endPt.y;
-			} else {
-				const endPt = this.getJobAnchor(chosen);
-				cx = endPt.x;
-				cy = endPt.y;
+				if (chosen.kind === 'erase_stroke' && chosen.points.length > 0) {
+					const endPt = this.resolveStrokePt(chosen.points[chosen.points.length - 1]);
+					cx = endPt.x;
+					cy = endPt.y;
+				} else {
+					const endPt = this.getJobAnchor(chosen);
+					cx = endPt.x;
+					cy = endPt.y;
+				}
 			}
-		}
+		};
 
+		appendNearestGroup(mopJobs);
+		appendNearestGroup(otherJobs);
 		return ordered;
 	}
 
@@ -696,19 +773,24 @@ export class GalleryCaretakers {
 			this.waxEngine.pruneOrphanEraserRecords();
 			this.callbacks?.onComplete?.();
 
-			// Comedic Wave 2: if Wave 1 left stubborn wax smudges behind (or fresh water was poured),
+			// Comedic Wave 2: if Wave 1 left stubborn wax smudges or pooled drip-bottom beads behind,
 			// pause 1.15s in quiet museum silence... then send out a tiny detail-inspector!
 			const moreWater = (this.waterEngine?.getWetSpots().length ?? 0) > 0;
 			const moreStrokes = this.waxEngine.getStrokePaths().length > 0;
-			if (this.currentWave === 1 && (this.pendingResidues.length > 0 || moreWater)) {
+			const moreDrips = (this.pigmentMelt?.getUncleanedCount() ?? 0) > 0;
+			if (this.currentWave === 1 && (this.pendingResidues.length > 0 || moreWater || moreDrips)) {
 				this.residueTimer = window.setTimeout(() => {
 					this.residueTimer = null;
 					if (document.body.classList.contains('is-modal-open')) return;
-					if (this.pendingResidues.length > 0 || (this.waterEngine?.getWetSpots().length ?? 0) > 0) {
+					if (
+						this.pendingResidues.length > 0 ||
+						(this.waterEngine?.getWetSpots().length ?? 0) > 0 ||
+						(this.pigmentMelt?.getUncleanedCount() ?? 0) > 0
+					) {
 						this.startResidueInspectorWave();
 					}
 				}, 1150);
-			} else if (moreStrokes || moreWater) {
+			} else if (moreStrokes || moreWater || moreDrips) {
 				// If visitor dumped water or scribbled mid-Wave 2, dispatch again shortly
 				this.residueTimer = window.setTimeout(() => {
 					this.residueTimer = null;
@@ -716,6 +798,10 @@ export class GalleryCaretakers {
 						this.startCleanup(true);
 					}
 				}, 1400);
+			} else {
+				// 100% physically scrubbed clean: prune empty wax tiles & put melt engine cleanly to 0% CPU sleep
+				this.waxEngine.pruneEmptyTiles();
+				this.pigmentMelt?.sleepIfClean();
 			}
 			return;
 		}
@@ -844,24 +930,49 @@ export class GalleryCaretakers {
 
 				if (job.kind === 'erase_stroke') {
 					a.isMopping = false;
-					const rawPt = job.points[job.pointIndex];
-					if (!rawPt) {
-						// Stroke 100% physically traced & erased — stamp 1 tiny stubborn smudge AFTER
-						// finishing so the same helper never accidentally wipes it on the next frame!
-						if (job.leaveResidue && job.points.length > 0) {
-							const pA = job.points[Math.floor((job.points.length - 1) * 0.42)];
-							const pB = job.points[Math.min(job.points.length - 1, Math.floor((job.points.length - 1) * 0.42) + 1)];
-							const rDx = (pA.dx + pB.dx) * 0.5 + (Math.random() - 0.5) * 6;
-							const rY = (pA.y + pB.y) * 0.5 + (Math.random() - 0.5) * 6;
-							this.waxEngine.stampResidueSmudge(this.waxEngine.getStageCenterX() + rDx, rY, job.pigment);
-							this.pendingResidues.push({ dx: rDx, y: rY, pigment: job.pigment });
+					let rawPt = job.points[job.pointIndex];
+
+					// If a drip crept slightly further before this helper arrived, follow its live extension!
+					if (!rawPt && job.isDrip && job.dripId !== undefined && this.pigmentMelt) {
+						const livePts = this.pigmentMelt.getDripPoints(job.dripId);
+						if (livePts && livePts.length > job.points.length) {
+							for (let k = job.points.length; k < livePts.length; k++) {
+								job.points.push({ ...livePts[k] });
+							}
+							rawPt = job.points[job.pointIndex];
 						}
-						this.waxEngine.removeStrokeRecord(job.strokeId);
+					}
+
+					if (!rawPt) {
+						// Stroke or drip 100% physically traced & erased — stamp 1 tiny stubborn smudge
+						// or pooled drip-bottom bead AFTER finishing so Wave 2 can spot and polish it!
+						if (job.leaveResidue && job.points.length > 0) {
+							if (job.isDrip) {
+								const endPt = job.points[job.points.length - 1];
+								const rDx = endPt.dx;
+								const rY = endPt.y;
+								this.waxEngine.stampPooledBeadResidue(this.waxEngine.getStageCenterX() + rDx, rY, job.pigment);
+								this.pendingResidues.push({ dx: rDx, y: rY, pigment: job.pigment });
+							} else {
+								const pA = job.points[Math.floor((job.points.length - 1) * 0.42)];
+								const pB = job.points[Math.min(job.points.length - 1, Math.floor((job.points.length - 1) * 0.42) + 1)];
+								const rDx = (pA.dx + pB.dx) * 0.5 + (Math.random() - 0.5) * 6;
+								const rY = (pA.y + pB.y) * 0.5 + (Math.random() - 0.5) * 6;
+								this.waxEngine.stampResidueSmudge(this.waxEngine.getStageCenterX() + rDx, rY, job.pigment);
+								this.pendingResidues.push({ dx: rDx, y: rY, pigment: job.pigment });
+							}
+						}
+						if (job.isDrip && job.dripId !== undefined) {
+							this.pigmentMelt?.removeDripRecord(job.dripId);
+						} else {
+							this.waxEngine.removeStrokeRecord(job.strokeId);
+						}
 						a.jobIndex++;
 						continue;
 					}
 
 					const pt = this.resolveStrokePt(rawPt);
+					const scrubRad = job.eraseRadius;
 
 					// Stand slightly below/beside the stroke point so the tiny scrubbing hand lands RIGHT ON the wax!
 					const desiredFootX = pt.x - a.facing * 9;
@@ -883,12 +994,13 @@ export class GalleryCaretakers {
 							job.reachedStart = true;
 							job.lastEraseX = pt.x;
 							job.lastEraseY = pt.y;
-							this.waxEngine.eraseBrushAt(pt.x, pt.y, 26, true);
+							this.waxEngine.eraseBrushAt(pt.x, pt.y, scrubRad, true);
+							this.pigmentMelt?.absorbAt(pt.x, pt.y, scrubRad);
 							this.callbacks?.onScrubTick?.();
 							job.pointIndex = Math.min(job.points.length, 1);
 						}
 					} else {
-						// Continuously trace along EVERY segment of the stroke — erasing right under their hand!
+						// Continuously trace along EVERY segment of the stroke/drip — erasing right under their hand!
 						if (Math.abs(pt.x - a.x) > 3) a.facing = pt.x >= a.x ? 1 : -1;
 						a.isScrubbing = true;
 						a.scrubPhase += dt * 30;
@@ -905,15 +1017,17 @@ export class GalleryCaretakers {
 						const handY = a.y - 13;
 						const lx = job.lastEraseX ?? handX;
 						const ly = job.lastEraseY ?? handY;
-						this.waxEngine.eraseSegment(lx, ly, handX, handY, 26);
-						this.waxEngine.eraseBrushAt(handX, handY, 25, true);
+						this.waxEngine.eraseSegment(lx, ly, handX, handY, scrubRad);
+						this.waxEngine.eraseBrushAt(handX, handY, scrubRad, true);
+						this.pigmentMelt?.absorbAt(handX, handY, scrubRad);
 						job.lastEraseX = handX;
 						job.lastEraseY = handY;
 						this.callbacks?.onScrubTick?.();
 
 						if (dist <= 10) {
-							this.waxEngine.eraseSegment(lx, ly, pt.x, pt.y, 26);
-							this.waxEngine.eraseBrushAt(pt.x, pt.y, 26, true);
+							this.waxEngine.eraseSegment(lx, ly, pt.x, pt.y, scrubRad);
+							this.waxEngine.eraseBrushAt(pt.x, pt.y, scrubRad + 2, true);
+							this.pigmentMelt?.absorbAt(pt.x, pt.y, scrubRad + 2);
 							job.lastEraseX = pt.x;
 							job.lastEraseY = pt.y;
 							job.pointIndex++;
