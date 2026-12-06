@@ -3,6 +3,13 @@ import studioWaxBox from '../assets/wax/studio-wax-box.webp';
 import studioWaxSleeve from '../assets/wax/studio-wax-sleeve.webp';
 import studioOldNail from '../assets/wax/studio-old-nail.webp';
 import studioOldNailHead from '../assets/wax/studio-old-nail-head.webp';
+import studioWaterPour from '../assets/wax/studio-water-pour.webp';
+import studioWaterWave from '../assets/wax/studio-water-wave.webp';
+import studioWaterSplash from '../assets/wax/studio-water-splash.webp';
+import studioWaterDrop1 from '../assets/wax/studio-water-drop-1.webp';
+import studioWaterDrop2 from '../assets/wax/studio-water-drop-2.webp';
+import studioWaterDrop3 from '../assets/wax/studio-water-drop-3.webp';
+import studioWaterDrop4 from '../assets/wax/studio-water-drop-4.webp';
 import stickSafelightRed from '../assets/wax/stick-safelight-red.webp';
 import stickYellowOchre from '../assets/wax/stick-yellow-ochre.webp';
 import stickVerdigris from '../assets/wax/stick-verdigris.webp';
@@ -43,9 +50,23 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 <!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
 <div class="wax-stage" data-wax-stage aria-hidden="true"></div>
 
-<!-- Whole-Sheet Wet-Paper Soak & 3D Cockle Wrinkle Overlays (multiply troughs + sunlit wrinkle sheen; 0% idle CPU) -->
+<!-- Whole-Sheet Wet-Paper Soak & 3D Cockle Wrinkle Overlays (multiply troughs + real studio water plates; 0% idle CPU) -->
 <canvas class="wax-water-shade" data-wax-water-shade hidden aria-hidden="true"></canvas>
-<canvas class="wax-water-sheen" data-wax-water-sheen hidden aria-hidden="true"></canvas>
+<canvas
+	class="wax-water-sheen"
+	data-wax-water-sheen
+	data-water-pour={studioWaterPour.src}
+	data-water-wave={studioWaterWave.src}
+	data-water-splash={studioWaterSplash.src}
+	data-water-drops={JSON.stringify([
+		studioWaterDrop1.src,
+		studioWaterDrop2.src,
+		studioWaterDrop3.src,
+		studioWaterDrop4.src,
+	])}
+	hidden
+	aria-hidden="true"
+></canvas>
 
 <!-- Miniature Articulated Gallery Helpers Overlay (0% idle CPU; hidden when settled) -->
 <canvas class="wax-caretakers-canvas" data-wax-caretakers hidden aria-hidden="true"></canvas>
@@ -1519,9 +1540,23 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}
 		);
 
+		const waterAssetUrls = {
+			pour: waterSheenCanvas.dataset.waterPour || '',
+			wave: waterSheenCanvas.dataset.waterWave || '',
+			splash: waterSheenCanvas.dataset.waterSplash || '',
+			drops: (() => {
+				try {
+					return JSON.parse(waterSheenCanvas.dataset.waterDrops || '[]') as string[];
+				} catch {
+					return [];
+				}
+			})(),
+		};
+
 		const waterEngine = new WaterSpillEngine(
 			waterShadeCanvas,
 			waterSheenCanvas,
+			waterAssetUrls,
 			(wetness01) => {
 				if (wetness01 > 0.01) {
 					document.body.classList.add('is-paper-wet');
@@ -1532,10 +1567,15 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				}
 			},
 			(clientX, clientY, vx, vy) => {
-				// Falling waterfall splash lightly jostles a couple monograph words askew
+				// Splashing water waves lightly jostle a couple monograph words askew
 				typeEngine.impactAt(clientX, clientY, vx, vy, 30);
 			}
 		);
+
+		// Quietly preload the studio clear-water plates on Wash hover/focus or after initial settle
+		washBtn?.addEventListener('pointerenter', () => waterEngine.preloadAssets(), { once: true, passive: true });
+		washBtn?.addEventListener('focus', () => waterEngine.preloadAssets(), { once: true });
+		window.setTimeout(() => waterEngine.preloadAssets(), 1200);
 
 		const caretakers = new GalleryCaretakers({
 			canvas: caretakersCanvas,

@@ -5,26 +5,57 @@ export interface WetSpot {
 	radius: number;
 }
 
-interface PourCascade {
-	originX: number; // client X directly beneath the top-bar "Wash" button
-	originY: number; // client Y directly below sticky header
-	elapsed: number;
-	pourDuration: number;
-	frontY: number;
-	tailY: number;
-	frontVy: number;
-	tailVy: number;
-	seed: number;
-	lastDropSpawnAt: number;
-	lastKnockAt: number;
+export interface WaterAssetUrls {
+	pour: string;
+	wave: string;
+	splash: string;
+	drops: string[];
 }
 
-interface SplashDrop {
+type SpriteKind = 'pour' | 'wave' | 'splash';
+
+interface SplashSprite {
+	kind: SpriteKind;
+	delay: number;
+	elapsed: number;
+	duration: number;
 	x: number;
 	y: number;
 	vx: number;
 	vy: number;
-	radius: number;
+	ay: number;
+	baseWidth: number;
+	scaleStart: number;
+	scaleEnd: number;
+	scaleYBoost: number;
+	rotStart: number;
+	rotEnd: number;
+	flipX: boolean;
+	peakAlpha: number;
+	clipY: number;
+	knocked: boolean;
+}
+
+interface SoakBloom {
+	delay: number;
+	elapsed: number;
+	duration: number;
+	cx: number; // viewport client X
+	cy: number; // viewport client Y
+	maxRadiusX: number;
+	maxRadiusY: number;
+	strength: number;
+	seededBeads: boolean;
+}
+
+interface SplashDrop {
+	delay: number;
+	x: number;
+	y: number;
+	vx: number;
+	vy: number;
+	size: number;
+	dropIdx: number;
 	life: number;
 	maxLife: number;
 }
@@ -32,7 +63,9 @@ interface SplashDrop {
 interface SurfaceBead {
 	x: number; // client X
 	y: number; // document Y (scroll-locked to the wet sheet!)
-	radius: number;
+	size: number; // rendered width/height in CSS px
+	dropIdx: number;
+	rotation: number;
 	vy: number; // slow trickling rivulet speed (decays to 0 as bead clings)
 	trailY: number; // starting Y of shiny rivulet streak
 	alpha: number;
@@ -48,8 +81,8 @@ interface DryWisp {
 	maxLife: number;
 }
 
-const GRID_W = 112;
-const GRID_H = 72;
+const GRID_W = 168;
+const GRID_H = 108;
 
 function hash2(ix: number, iy: number, seed: number): number {
 	let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
@@ -61,6 +94,11 @@ function hash2(ix: number, iy: number, seed: number): number {
 function smoothstep(t: number): number {
 	const c = Math.max(0, Math.min(1, t));
 	return c * c * (3 - 2 * c);
+}
+
+function easeOutCubic(t: number): number {
+	const c = Math.max(0, Math.min(1, t));
+	return 1 - Math.pow(1 - c, 3);
 }
 
 function valueNoise2(x: number, y: number, seed: number): number {
@@ -84,17 +122,17 @@ function fbm2(x: number, y: number, seed: number): number {
 }
 
 /**
- * Physical "Wash" liquid cascade + whole-sheet archival wet-paper & 3D cockle engine.
+ * Photorealistic "Wash" water-splash + whole-sheet archival wet-paper & 3D cockle engine.
  *
  * Clicking "Wash" in the top header:
- * 1. Pours an actual visible translucent liquid waterfall sheet straight down from
- *    under the "Wash" button, complete with rushing caustic ribbons, foamy splash crest,
- *    and gravity-driven glistening droplets splashing outward across the monograph.
- * 2. The advancing liquid curtain wets the cotton-rag paper live in its wake—darkening
- *    museum alabaster with jagged capillary tide-lines and swelling into normal-mapped
- *    3D cockled wrinkles, while glossy surface beads & slow rivulets cling to the sheet.
+ * 1. Launches a choreographed multi-stage sequence of real high-speed studio-photographed
+ *    clear water plates (pouring stream, sweeping diagonal splash waves, breaking crown,
+ *    and macro water droplets) directly from beneath "Wash" — zero drawn geometric lines.
+ * 2. Organic capillary watercolor soak blooms expand where each liquid splash lands,
+ *    darkening museum alabaster with jagged tide-lines and swelling into normal-mapped
+ *    3D cockled paper wrinkles while real macro water droplets cling and slowly trickle.
  * 3. Tiny articulated helpers rush out with blotting towels to physically dry every
- *    wet zone and wipe away every lingering surface bead right behind their hands.
+ *    wet zone and wipe away every clinging water droplet right behind their hands.
  *
  * Sleeps cleanly to 0% idle CPU and hides both canvases when dry.
  */
@@ -105,6 +143,7 @@ export class WaterSpillEngine {
 	private readonly sheenCtx: CanvasRenderingContext2D | null;
 	private readonly onWetChange?: (wetness01: number) => void;
 	private readonly onSplashImpact?: (clientX: number, clientY: number, vx: number, vy: number) => void;
+	private readonly assetUrls: WaterAssetUrls;
 
 	private readonly shadeBuf: HTMLCanvasElement;
 	private readonly sheenBuf: HTMLCanvasElement;
@@ -119,11 +158,19 @@ export class WaterSpillEngine {
 	private readonly baseRipple = new Float32Array(GRID_W * GRID_H);
 	private readonly heightField = new Float32Array(GRID_W * GRID_H);
 
-	private cascades: PourCascade[] = [];
+	private sprites: SplashSprite[] = [];
+	private blooms: SoakBloom[] = [];
 	private splashDrops: SplashDrop[] = [];
 	private surfaceBeads: SurfaceBead[] = [];
 	private dryWisps: DryWisp[] = [];
 	private wetSpots: WetSpot[] = [];
+
+	private pourImg: HTMLImageElement | null = null;
+	private waveImg: HTMLImageElement | null = null;
+	private splashImg: HTMLImageElement | null = null;
+	private dropImgs: HTMLImageElement[] = [];
+	private assetsRequested = false;
+
 	private nextSpotId = 1;
 	private viewW = 0;
 	private viewH = 0;
@@ -138,11 +185,13 @@ export class WaterSpillEngine {
 	constructor(
 		shadeCanvas: HTMLCanvasElement,
 		sheenCanvas: HTMLCanvasElement,
+		assetUrls: WaterAssetUrls,
 		onWetChange?: (wetness01: number) => void,
 		onSplashImpact?: (clientX: number, clientY: number, vx: number, vy: number) => void
 	) {
 		this.shadeCanvas = shadeCanvas;
 		this.sheenCanvas = sheenCanvas;
+		this.assetUrls = assetUrls;
 		this.shadeCtx = shadeCanvas.getContext('2d');
 		this.sheenCtx = sheenCanvas.getContext('2d');
 		this.onWetChange = onWetChange;
@@ -163,6 +212,27 @@ export class WaterSpillEngine {
 		this.precomputePaperFields(1987);
 		window.addEventListener('resize', this.handleResize, { passive: true });
 		window.addEventListener('scroll', this.handleScroll, { passive: true });
+	}
+
+	/** Lazily load & decode the studio-photographed clear water plates (called on hover or Wash click) */
+	public preloadAssets(): void {
+		if (this.assetsRequested) return;
+		this.assetsRequested = true;
+
+		const loadImg = (src: string): HTMLImageElement => {
+			const img = new Image();
+			img.decoding = 'async';
+			img.onload = () => {
+				if (this.active) this.renderCanvases();
+			};
+			img.src = src;
+			return img;
+		};
+
+		if (this.assetUrls.pour) this.pourImg = loadImg(this.assetUrls.pour);
+		if (this.assetUrls.wave) this.waveImg = loadImg(this.assetUrls.wave);
+		if (this.assetUrls.splash) this.splashImg = loadImg(this.assetUrls.splash);
+		this.dropImgs = this.assetUrls.drops.filter(Boolean).map((url) => loadImg(url));
 	}
 
 	private precomputePaperFields(seed: number): void {
@@ -189,7 +259,8 @@ export class WaterSpillEngine {
 	public hasWater(): boolean {
 		return (
 			this.active &&
-			(this.cascades.length > 0 ||
+			(this.sprites.length > 0 ||
+				this.blooms.length > 0 ||
 				this.wetSpots.length > 0 ||
 				this.surfaceBeads.length > 0 ||
 				this.getMaxWetness() > 0.04)
@@ -197,7 +268,7 @@ export class WaterSpillEngine {
 	}
 
 	public isPouring(): boolean {
-		return this.cascades.length > 0;
+		return this.sprites.length > 0 || this.blooms.length > 0;
 	}
 
 	public getAverageWetness(): number {
@@ -213,21 +284,22 @@ export class WaterSpillEngine {
 	}
 
 	/**
-	 * Dump a visible physical liquid cascade straight down from the top header ("Wash"),
-	 * splashing glossy droplets outward and soaking/wrinkling the cotton-rag sheet in its wake!
+	 * Pour & splash real studio-photographed clear water directly from beneath the top-bar
+	 * "Wash" button, blooming organic wet-paper soaking and 3D cotton-rag cockling in its wake.
 	 */
 	public pourFromTop(originClientX?: number, originClientY?: number, reducedMotion = false): void {
+		this.preloadAssets();
 		this.configureCanvases();
 		if (!this.active) {
 			this.anchorScrollY = window.scrollY;
 			this.precomputePaperFields((Date.now() ^ 0x5f3759df) >>> 0);
 		}
 
+		const w = this.viewW || window.innerWidth;
+		const h = this.viewH || window.innerHeight;
 		const ox =
-			originClientX !== undefined && this.viewW > 0
-				? Math.max(40, Math.min(this.viewW - 40, originClientX))
-				: this.viewW * 0.82;
-		const oy = originClientY !== undefined ? Math.max(48, Math.min(100, originClientY)) : 70;
+			originClientX !== undefined && w > 0 ? Math.max(40, Math.min(w - 28, originClientX)) : w * 0.86;
+		const oy = originClientY !== undefined ? Math.max(48, Math.min(100, originClientY)) : 72;
 
 		this.active = true;
 		this.shadeCanvas.hidden = false;
@@ -245,31 +317,152 @@ export class WaterSpillEngine {
 			return;
 		}
 
-		this.cascades.push({
-			originX: ox,
-			originY: oy,
+		const compact = w <= 768;
+		const scaleFactor = compact ? Math.max(0.56, w / 660) : Math.min(1.12, w / 1280);
+
+		// 1. Real studio-photographed pouring stream gushing straight out from beneath "Wash"
+		this.sprites.push({
+			kind: 'pour',
+			delay: 0,
 			elapsed: 0,
-			pourDuration: 0.56,
-			frontY: oy,
-			tailY: oy,
-			frontVy: 560,
-			tailVy: 0,
-			seed: (Date.now() ^ Math.floor(ox * 17)) >>> 0,
-			lastDropSpawnAt: 0,
-			lastKnockAt: 0,
+			duration: 0.86,
+			x: ox - 10 * scaleFactor,
+			y: oy - 68 * scaleFactor,
+			vx: -55 * scaleFactor,
+			vy: 170 * scaleFactor,
+			ay: 860 * scaleFactor,
+			baseWidth: 460 * scaleFactor,
+			scaleStart: 0.78,
+			scaleEnd: 1.18,
+			scaleYBoost: 1.18,
+			rotStart: 0.08,
+			rotEnd: 0.13,
+			flipX: false,
+			peakAlpha: 0.96,
+			clipY: oy,
+			knocked: false,
 		});
 
-		// Immediate burst of shiny droplets bursting outward right beneath "Wash"
-		for (let i = 0; i < 14; i++) {
-			const spread = (Math.random() - 0.52) * 520;
+		// 2. Primary wide sweeping diagonal splash wave bursting down-left across the hero & photo
+		this.sprites.push({
+			kind: 'wave',
+			delay: 0.09,
+			elapsed: 0,
+			duration: 0.94,
+			x: ox - 185 * scaleFactor,
+			y: oy + 145 * scaleFactor,
+			vx: -340 * scaleFactor,
+			vy: 230 * scaleFactor,
+			ay: 840 * scaleFactor,
+			baseWidth: 860 * scaleFactor,
+			scaleStart: 0.46,
+			scaleEnd: 1.14,
+			scaleYBoost: 1.0,
+			rotStart: 0.06,
+			rotEnd: -0.09,
+			flipX: false,
+			peakAlpha: 0.92,
+			clipY: oy,
+			knocked: false,
+		});
+
+		// 3. Secondary counter-wave splashing back toward center/lower-right
+		this.sprites.push({
+			kind: 'wave',
+			delay: 0.21,
+			elapsed: 0,
+			duration: 0.86,
+			x: Math.max(w * 0.28, ox - 420 * scaleFactor),
+			y: oy + h * 0.26,
+			vx: 150 * scaleFactor,
+			vy: 290 * scaleFactor,
+			ay: 920 * scaleFactor,
+			baseWidth: 680 * scaleFactor,
+			scaleStart: 0.42,
+			scaleEnd: 1.02,
+			scaleYBoost: 1.0,
+			rotStart: -0.22,
+			rotEnd: -0.05,
+			flipX: true,
+			peakAlpha: 0.84,
+			clipY: oy,
+			knocked: false,
+		});
+
+		// 4. Breaking crown splash impact across mid-page where the drench hits flat
+		this.sprites.push({
+			kind: 'splash',
+			delay: 0.27,
+			elapsed: 0,
+			duration: 0.84,
+			x: compact ? w * 0.5 : Math.max(w * 0.34, ox - 480 * scaleFactor),
+			y: oy + h * 0.34,
+			vx: -90 * scaleFactor,
+			vy: 220 * scaleFactor,
+			ay: 760 * scaleFactor,
+			baseWidth: 640 * scaleFactor,
+			scaleStart: 0.36,
+			scaleEnd: 1.06,
+			scaleYBoost: 0.94,
+			rotStart: 0.05,
+			rotEnd: -0.07,
+			flipX: false,
+			peakAlpha: 0.86,
+			clipY: oy,
+			knocked: false,
+		});
+
+		// 5. Organic radial capillary soak blooms timed directly to where each splash impacts
+		//    (100% curved watercolor paper edges — zero straight geometric lines!)
+		const bloomSeeds: Array<{ delay: number; cx: number; cy: number; rx: number; ry: number; s: number }> = compact
+			? [
+					{ delay: 0.05, cx: ox, cy: oy + 110, rx: w * 0.62, ry: h * 0.34, s: 0.92 },
+					{ delay: 0.16, cx: w * 0.42, cy: oy + h * 0.26, rx: w * 0.72, ry: h * 0.38, s: 0.9 },
+					{ delay: 0.28, cx: w * 0.56, cy: oy + h * 0.54, rx: w * 0.78, ry: h * 0.42, s: 0.88 },
+					{ delay: 0.4, cx: w * 0.32, cy: oy + h * 0.76, rx: w * 0.76, ry: h * 0.38, s: 0.84 },
+					{ delay: 0.5, cx: w * 0.76, cy: oy + h * 0.82, rx: w * 0.64, ry: h * 0.36, s: 0.8 },
+			  ]
+			: [
+					{ delay: 0.05, cx: ox - 20, cy: oy + 130, rx: 320, ry: 270, s: 0.94 },
+					{ delay: 0.14, cx: ox - 260, cy: oy + 230, rx: 410, ry: 300, s: 0.92 },
+					{ delay: 0.24, cx: w * 0.46, cy: oy + h * 0.34, rx: 480, ry: 340, s: 0.90 },
+					{ delay: 0.32, cx: w * 0.22, cy: oy + h * 0.44, rx: 420, ry: 330, s: 0.86 },
+					{ delay: 0.38, cx: w * 0.78, cy: oy + h * 0.56, rx: 440, ry: 360, s: 0.88 },
+					{ delay: 0.46, cx: w * 0.48, cy: oy + h * 0.74, rx: 540, ry: 380, s: 0.86 },
+					{ delay: 0.54, cx: w * 0.16, cy: oy + h * 0.78, rx: 420, ry: 340, s: 0.82 },
+					{ delay: 0.58, cx: w * 0.84, cy: oy + h * 0.84, rx: 390, ry: 320, s: 0.80 },
+			  ];
+
+		for (const bs of bloomSeeds) {
+			this.blooms.push({
+				delay: bs.delay,
+				elapsed: 0,
+				duration: 0.78,
+				cx: bs.cx + (Math.random() - 0.5) * 44,
+				cy: bs.cy + (Math.random() - 0.5) * 32,
+				maxRadiusX: bs.rx,
+				maxRadiusY: bs.ry,
+				strength: bs.s,
+				seededBeads: false,
+			});
+		}
+
+		// 6. Real photographed flying macro droplets spraying outward from the spout & wave crest
+		const dropCount = compact ? 18 : 26;
+		for (let i = 0; i < dropCount; i++) {
+			const wavePhase = i / dropCount;
+			const spawnDelay = wavePhase * 0.32;
+			const dirBias = -180 - Math.random() * 440;
 			this.splashDrops.push({
-				x: ox + (Math.random() - 0.5) * 44,
-				y: oy + Math.random() * 14,
-				vx: spread,
-				vy: 140 + Math.random() * 340,
-				radius: 2.2 + Math.random() * 3.8,
-				life: 0.65 + Math.random() * 0.55,
-				maxLife: 1.2,
+				delay: spawnDelay,
+				x: ox - wavePhase * (compact ? 110 : 340) + (Math.random() - 0.5) * 90,
+				y: oy + 12 + wavePhase * 180 + Math.random() * 40,
+				vx: (Math.random() < 0.76 ? dirBias : 60 + Math.random() * 240) * scaleFactor,
+				vy: (-40 + Math.random() * 340) * scaleFactor,
+				size: (12 + Math.random() * 18) * (compact ? 0.85 : 1),
+				dropIdx: Math.random() < 0.65 ? (Math.random() < 0.5 ? 1 : 3) : Math.random() < 0.5 ? 0 : 2,
+				life: 0.62 + Math.random() * 0.48,
+				maxLife: 1.1,
 			});
 		}
 
@@ -289,13 +482,13 @@ export class WaterSpillEngine {
 		if (idx !== -1) {
 			this.wetSpots.splice(idx, 1);
 		}
-		if (this.wetSpots.length === 0 && this.cascades.length === 0) {
+		if (this.wetSpots.length === 0 && this.sprites.length === 0 && this.blooms.length === 0) {
 			this.checkIfCompletelyDry();
 		}
 	}
 
 	/**
-	 * Physically blot & dry the soaked sheet AND wipe away lingering surface water beads
+	 * Physically blot & dry the soaked sheet AND wipe away clinging real water droplets
 	 * directly beneath a helper's moving towel.
 	 */
 	public mopAt(pageX: number, pageY: number, radiusPx = 92): void {
@@ -333,14 +526,14 @@ export class WaterSpillEngine {
 			}
 		}
 
-		// Physically blot away any glistening surface beads caught under the helper's towel!
+		// Physically wipe away any clinging real water beads caught under the helper's towel!
 		for (let i = this.surfaceBeads.length - 1; i >= 0; i--) {
 			const b = this.surfaceBeads[i];
 			const dist = Math.hypot(b.x - clientX, b.y - pageY);
-			if (dist < radiusPx * 0.95) {
+			if (dist < radiusPx * 0.98) {
 				b.alpha -= 0.48;
-				b.radius *= 0.72;
-				if (b.alpha <= 0.06 || b.radius < 1.2) {
+				b.size *= 0.74;
+				if (b.alpha <= 0.06 || b.size < 4) {
 					this.surfaceBeads.splice(i, 1);
 				}
 				driedAny = true;
@@ -376,7 +569,8 @@ export class WaterSpillEngine {
 	public clearImmediate(): void {
 		this.wetness.fill(0);
 		this.cockle.fill(0);
-		this.cascades = [];
+		this.sprites = [];
+		this.blooms = [];
 		this.splashDrops = [];
 		this.surfaceBeads = [];
 		this.dryWisps = [];
@@ -397,28 +591,6 @@ export class WaterSpillEngine {
 		window.removeEventListener('resize', this.handleResize);
 		window.removeEventListener('scroll', this.handleScroll);
 		this.clearImmediate();
-	}
-
-	/** Compute the left & right X edges of the pouring waterfall fan at vertical position clientY */
-	private getCascadeSpanAtY(c: PourCascade, y: number): { left: number; right: number } {
-		const fall = Math.max(0, y - c.originY);
-		const frac = Math.min(1, fall / Math.max(240, this.viewH * 0.72));
-		// Starts as a focused spout right under "Wash" (~64px wide), fans swiftly across the entire sheet!
-		const fanEase = 1 - Math.pow(1 - frac, 2.2);
-		const leftEdge = c.originX - 32 - fanEase * (c.originX + 48);
-		const rightEdge = c.originX + 32 + fanEase * (this.viewW - c.originX + 48);
-		return { left: leftEdge, right: rightEdge };
-	}
-
-	private getWaveFrontAtX(c: PourCascade, x: number): number {
-		const u = x / Math.max(1, this.viewW);
-		const distFromSpout = Math.abs(x - c.originX) / Math.max(1, this.viewW);
-		// Center of spout races slightly ahead of outer splash wings, with organic liquid fingers
-		const archLag = distFromSpout * 140;
-		const fingers =
-			Math.sin(u * 19 + c.elapsed * 9 + c.seed) * 24 +
-			Math.cos(u * 37 - c.elapsed * 13) * 12;
-		return c.frontY - archLag + fingers;
 	}
 
 	private rebuildWetSpots(): void {
@@ -519,131 +691,138 @@ export class WaterSpillEngine {
 
 		let stillAnimating = false;
 
-		// 1. Step physical pouring water cascades — wetting cotton paper live in their wake!
-		if (this.cascades.length > 0) {
+		// 1. Step real studio-photographed pouring & splashing water plates
+		if (this.sprites.length > 0) {
 			stillAnimating = true;
-			for (let i = this.cascades.length - 1; i >= 0; i--) {
-				const c = this.cascades[i];
-				c.elapsed += dt;
-				c.frontVy += 1950 * dt;
-				c.frontY += c.frontVy * dt;
+			for (let i = this.sprites.length - 1; i >= 0; i--) {
+				const s = this.sprites[i];
+				if (s.delay > 0) {
+					s.delay -= dt;
+					continue;
+				}
+				s.elapsed += dt;
+				s.vy += s.ay * dt;
+				s.x += s.vx * dt;
+				s.y += s.vy * dt;
 
-				if (c.elapsed > c.pourDuration) {
-					c.tailVy += 2100 * dt;
-					c.tailY += c.tailVy * dt;
+				// Lightly jostle nearby monograph words once as the splashing wave hits them
+				if (!s.knocked && this.onSplashImpact && s.elapsed > 0.14) {
+					s.knocked = true;
+					this.onSplashImpact(
+						Math.max(80, Math.min(this.viewW - 80, s.x)),
+						Math.max(96, Math.min(340, s.y)),
+						s.vx * 0.65,
+						Math.min(340, s.vy * 0.55)
+					);
 				}
 
-				// Wet grid cells directly wherever the rushing liquid sheet covers them!
-				const yTop = Math.max(c.originY - 12, c.tailY - 30);
-				const yBot = Math.min(this.viewH + 30, c.frontY + 24);
-				const gyStart = Math.max(0, Math.floor((yTop / Math.max(1, this.viewH)) * (GRID_H - 1)));
-				const gyEnd = Math.min(GRID_H - 1, Math.ceil((yBot / Math.max(1, this.viewH)) * (GRID_H - 1)));
+				if (s.elapsed >= s.duration) {
+					this.sprites.splice(i, 1);
+				}
+			}
+		}
 
-				for (let gy = gyStart; gy <= gyEnd; gy++) {
+		// 2. Step organic capillary watercolor soak blooms (curved paper-fiber edges, zero straight lines)
+		if (this.blooms.length > 0) {
+			stillAnimating = true;
+			for (let i = this.blooms.length - 1; i >= 0; i--) {
+				const b = this.blooms[i];
+				if (b.delay > 0) {
+					b.delay -= dt;
+					continue;
+				}
+				b.elapsed += dt;
+				const prog = easeOutCubic(Math.min(1, b.elapsed / b.duration));
+				const rx = Math.max(24, b.maxRadiusX * prog);
+				const ry = Math.max(24, b.maxRadiusY * prog);
+
+				const gxMin = Math.max(0, Math.floor(((b.cx - rx * 1.32) / Math.max(1, this.viewW)) * (GRID_W - 1)));
+				const gxMax = Math.min(GRID_W - 1, Math.ceil(((b.cx + rx * 1.32) / Math.max(1, this.viewW)) * (GRID_W - 1)));
+				const gyMin = Math.max(0, Math.floor(((b.cy - ry * 1.32) / Math.max(1, this.viewH)) * (GRID_H - 1)));
+				const gyMax = Math.min(GRID_H - 1, Math.ceil(((b.cy + ry * 1.32) / Math.max(1, this.viewH)) * (GRID_H - 1)));
+
+				for (let gy = gyMin; gy <= gyMax; gy++) {
 					const py = (gy / (GRID_H - 1)) * this.viewH;
-					const span = this.getCascadeSpanAtY(c, py);
-					const gxStart = Math.max(0, Math.floor((span.left / Math.max(1, this.viewW)) * (GRID_W - 1)) - 5);
-					const gxEnd = Math.min(GRID_W - 1, Math.ceil((span.right / Math.max(1, this.viewW)) * (GRID_W - 1)) + 5);
-					for (let gx = gxStart; gx <= gxEnd; gx++) {
+					const headerFade = smoothstep((py - 56) / 42);
+					if (headerFade <= 0.002) continue;
+					const dy = (py - b.cy) / ry;
+					for (let gx = gxMin; gx <= gxMax; gx++) {
 						const px = (gx / (GRID_W - 1)) * this.viewW;
-						const localFront = this.getWaveFrontAtX(c, px);
+						const dx = (px - b.cx) / rx;
 						const idx = gy * GRID_W + gx;
-						const ragJitter = (this.fiberNoise[idx] - 0.5) * 76;
-						if (py <= localFront + ragJitter && py >= c.originY - 8) {
-							const edgeDist = Math.min(px - span.left, span.right - px);
-							const edgeSoft = smoothstep((edgeDist + 42 + ragJitter * 1.35) / 156);
-							if (edgeSoft <= 0.002) continue;
-							const targetW = (0.78 + this.fiberNoise[idx] * 0.2) * edgeSoft;
-							if (targetW > this.wetness[idx]) {
-								this.wetness[idx] += (targetW - this.wetness[idx]) * Math.min(1, dt * 13);
-							}
+						const ragWarp = (this.fiberNoise[idx] - 0.5) * 0.56;
+						const dist = Math.hypot(dx, dy) + ragWarp;
+						if (dist >= 1.08) continue;
+						const falloff = smoothstep((1.08 - dist) / 0.44) * headerFade;
+						const targetW = b.strength * (0.82 + this.fiberNoise[idx] * 0.18) * falloff;
+						if (targetW > this.wetness[idx]) {
+							this.wetness[idx] += (targetW - this.wetness[idx]) * Math.min(1, dt * 11);
 						}
 					}
 				}
 				this.gridDirty = true;
 
-				// Spawn glistening splashing droplets along the advancing wave crest
-				if (c.frontY < this.viewH + 60 && c.elapsed - c.lastDropSpawnAt > 0.028) {
-					c.lastDropSpawnAt = c.elapsed;
-					const span = this.getCascadeSpanAtY(c, Math.min(this.viewH, c.frontY));
-					for (let k = 0; k < 3; k++) {
-						const sx = Math.max(
-							12,
-							Math.min(this.viewW - 12, span.left + Math.random() * (span.right - span.left))
-						);
-						const sy = Math.max(c.originY, this.getWaveFrontAtX(c, sx));
-						if (sy > this.viewH) continue;
-						this.splashDrops.push({
-							x: sx,
-							y: sy,
-							vx: (sx < c.originX ? -1 : 1) * (50 + Math.random() * 210) + (Math.random() - 0.5) * 120,
-							vy: -60 + Math.random() * 280,
-							radius: 2.0 + Math.random() * 3.6,
-							life: 0.45 + Math.random() * 0.45,
-							maxLife: 0.9,
-						});
-					}
-				}
-
-				// Lightly jostle a couple hero words as the waterfall crashes across them
-				if (this.onSplashImpact && c.frontY > 110 && c.frontY < 320 && c.elapsed - c.lastKnockAt > 0.14) {
-					c.lastKnockAt = c.elapsed;
-					const span = this.getCascadeSpanAtY(c, c.frontY);
-					const hitX = Math.max(80, Math.min(this.viewW - 80, span.left + Math.random() * (span.right - span.left)));
-					this.onSplashImpact(hitX, c.frontY - 24, (hitX < c.originX ? -1 : 1) * 160, 290);
-				}
-
-				// Deposit clinging glossy surface beads & slow trickling rivulets behind the tail
-				if (c.elapsed > c.pourDuration && c.tailY < this.viewH && this.surfaceBeads.length < 24 && Math.random() < 0.48) {
-					const span = this.getCascadeSpanAtY(c, Math.max(c.originY + 20, c.tailY));
-					const bx = Math.max(24, Math.min(this.viewW - 24, span.left + Math.random() * (span.right - span.left)));
-					const by = Math.max(c.originY + 18, c.tailY + (Math.random() - 0.3) * 65);
-					if (by < this.viewH - 40) {
+				// Deposit a few real photographed clinging droplets inside this newly soaked puddle
+				if (!b.seededBeads && prog > 0.42 && this.surfaceBeads.length < 22) {
+					b.seededBeads = true;
+					const count = 2 + (Math.random() < 0.55 ? 1 : 0);
+					for (let k = 0; k < count; k++) {
+						const angle = Math.random() * Math.PI * 2;
+						const rad = 0.18 + Math.random() * 0.58;
+						const bx = Math.max(24, Math.min(this.viewW - 24, b.cx + Math.cos(angle) * b.maxRadiusX * rad * 0.72));
+						const by = Math.max(88, Math.min(this.viewH - 42, b.cy + Math.sin(angle) * b.maxRadiusY * rad * 0.72));
+						const trickling = Math.random() < 0.46;
 						const docY = by + this.anchorScrollY;
 						this.surfaceBeads.push({
 							x: bx,
 							y: docY,
-							radius: 3.0 + Math.random() * 4.8,
-							vy: Math.random() < 0.55 ? 24 + Math.random() * 38 : 0,
+							size: 13 + Math.random() * 14,
+							// Use elongated teardrops (1, 3) for trickling drops and round beads (0, 2) for resting drops
+							dropIdx: trickling ? (Math.random() < 0.5 ? 1 : 3) : Math.random() < 0.5 ? 0 : 2,
+							rotation: trickling ? (Math.random() - 0.5) * 0.16 : (Math.random() - 0.5) * 1.4,
+							vy: trickling ? 18 + Math.random() * 28 : 0,
 							trailY: docY,
-							alpha: 0.85,
+							alpha: 0.88,
 						});
 					}
 				}
 
-				if (c.tailY > this.viewH + 160) {
-					this.cascades.splice(i, 1);
-					if (this.cascades.length === 0) {
+				if (b.elapsed >= b.duration) {
+					this.blooms.splice(i, 1);
+					if (this.blooms.length === 0) {
 						this.rebuildWetSpots();
 					}
 				}
 			}
 		}
 
-		// 2. Step flying splashing droplets under gravity
+		// 3. Step flying real macro water droplets under gravity
 		if (this.splashDrops.length > 0) {
 			stillAnimating = true;
 			for (let i = this.splashDrops.length - 1; i >= 0; i--) {
 				const d = this.splashDrops[i];
+				if (d.delay > 0) {
+					d.delay -= dt;
+					continue;
+				}
 				d.life -= dt;
-				d.vy += 1550 * dt;
+				d.vy += 1450 * dt;
 				d.x += d.vx * dt;
 				d.y += d.vy * dt;
-				if (d.life <= 0 || d.y > this.viewH + 40) {
+				if (d.life <= 0 || d.y > this.viewH + 50 || d.x < -50 || d.x > this.viewW + 50) {
 					this.splashDrops.splice(i, 1);
 				}
 			}
 		}
 
-		// 3. Step slow trickling surface rivulets clinging to the damp wrinkled paper
+		// 4. Step slow trickling clinging droplets on the damp paper
 		if (this.surfaceBeads.length > 0) {
 			for (let i = this.surfaceBeads.length - 1; i >= 0; i--) {
 				const b = this.surfaceBeads[i];
-				if (b.vy > 1.5) {
+				if (b.vy > 1.2) {
 					stillAnimating = true;
 					b.y += b.vy * dt;
 					b.vy *= Math.pow(0.955, dt * 60);
-					// Wet the tiny rivulet track slightly
 					const gx = Math.max(0, Math.min(GRID_W - 1, Math.round((b.x / Math.max(1, this.viewW)) * (GRID_W - 1))));
 					const gy = Math.max(
 						0,
@@ -651,7 +830,7 @@ export class WaterSpillEngine {
 					);
 					const idx = gy * GRID_W + gx;
 					if (this.wetness[idx] < 0.55) {
-						this.wetness[idx] = Math.min(0.65, this.wetness[idx] + dt * 0.4);
+						this.wetness[idx] = Math.min(0.65, this.wetness[idx] + dt * 0.35);
 						this.gridDirty = true;
 					}
 				} else {
@@ -660,14 +839,15 @@ export class WaterSpillEngine {
 			}
 		}
 
-		// 4. Cellulose fiber cockle swelling & relaxing + gentle ambient air-evap for barely-damp traces (< 0.16)
+		// 5. Cellulose fiber cockle swelling & relaxing + gentle air-evap tail for barely-damp traces (< 0.16)
 		let maxDelta = 0;
 		let sumWet = 0;
 		let maxWet = 0;
 		let maxCockle = 0;
+		const donePouring = this.sprites.length === 0 && this.blooms.length === 0;
 		for (let i = 0; i < this.wetness.length; i++) {
 			let w = this.wetness[i];
-			if (this.cascades.length === 0 && w > 0 && w < 0.16) {
+			if (donePouring && w > 0 && w < 0.16) {
 				const prevW = w;
 				w = Math.max(0, w - dt * 0.24);
 				this.wetness[i] = w;
@@ -692,8 +872,8 @@ export class WaterSpillEngine {
 			this.gridDirty = true;
 		}
 
-		// Fade any orphaned tiny beads once the whole sheet is completely dry
-		if (this.cascades.length === 0 && maxWet < 0.04 && this.surfaceBeads.length > 0) {
+		// Fade any orphaned tiny droplets once the whole sheet is completely dry
+		if (donePouring && maxWet < 0.04 && this.surfaceBeads.length > 0) {
 			stillAnimating = true;
 			for (let i = this.surfaceBeads.length - 1; i >= 0; i--) {
 				this.surfaceBeads[i].alpha -= dt * 1.8;
@@ -701,7 +881,7 @@ export class WaterSpillEngine {
 			}
 		}
 
-		// 5. Step subtle evaporating dry wisps
+		// 6. Subtle evaporating wisps behind moving blotter towels
 		if (this.dryWisps.length > 0) {
 			stillAnimating = true;
 			for (let i = this.dryWisps.length - 1; i >= 0; i--) {
@@ -813,12 +993,18 @@ export class WaterSpillEngine {
 		this.sheenBufCtx.putImageData(this.sheenImg, 0, 0);
 	}
 
+	private getSpriteImage(kind: SpriteKind): HTMLImageElement | null {
+		if (kind === 'pour') return this.pourImg;
+		if (kind === 'wave') return this.waveImg;
+		return this.splashImg;
+	}
+
 	private renderCanvases(): void {
 		if (!this.shadeCtx || !this.sheenCtx) return;
 
 		const scrollOffset = this.anchorScrollY - window.scrollY;
 
-		// 1. Multiply canvas: soaked cotton-rag darkening + tide-lines + 3D wrinkle valleys
+		// 1. Multiply canvas: soaked cotton-rag darkening + organic tide-lines + 3D wrinkle valleys
 		this.shadeCtx.save();
 		this.shadeCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		this.shadeCtx.clearRect(0, 0, this.viewW, this.viewH);
@@ -827,7 +1013,7 @@ export class WaterSpillEngine {
 		this.shadeCtx.drawImage(this.shadeBuf, 0, scrollOffset, this.viewW, this.viewH);
 		this.shadeCtx.restore();
 
-		// 2. Sheen & Physical Liquid canvas: sunlit wrinkle crests + pouring waterfall + droplets + clinging beads
+		// 2. Sheen & Real Photographed Liquid canvas
 		const ctx = this.sheenCtx;
 		ctx.save();
 		ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -836,43 +1022,71 @@ export class WaterSpillEngine {
 		ctx.imageSmoothingQuality = 'high';
 		ctx.drawImage(this.sheenBuf, 0, scrollOffset, this.viewW, this.viewH);
 
-		// Render lingering glossy surface water beads & slow trickling rivulets
+		// Render lingering real macro water droplets clinging & slowly trickling on the damp paper
 		for (const b of this.surfaceBeads) {
 			const cy = b.y - window.scrollY;
-			if (cy < -30 || cy > this.viewH + 30) continue;
+			if (cy < -36 || cy > this.viewH + 36) continue;
 			const startY = b.trailY - window.scrollY;
-			if (cy - startY > 4) {
-				// Shiny micro-rivulet track behind trickling bead
+			if (cy - startY > 5) {
 				const trailGrad = ctx.createLinearGradient(b.x, startY, b.x, cy);
 				trailGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-				trailGrad.addColorStop(1, `rgba(255, 255, 255, ${(0.34 * b.alpha).toFixed(3)})`);
+				trailGrad.addColorStop(1, `rgba(255, 255, 255, ${(0.28 * b.alpha).toFixed(3)})`);
 				ctx.strokeStyle = trailGrad;
-				ctx.lineWidth = Math.max(1.2, b.radius * 0.45);
+				ctx.lineWidth = Math.max(1.2, b.size * 0.14);
 				ctx.lineCap = 'round';
 				ctx.beginPath();
 				ctx.moveTo(b.x, startY);
 				ctx.lineTo(b.x, cy);
 				ctx.stroke();
 			}
-			this.drawWaterBead(ctx, b.x, cy, b.radius, b.alpha, b.vy > 8 ? 1.28 : 1.0);
+			this.drawPhotoDroplet(ctx, b.x, cy, b.size, b.dropIdx, b.rotation, b.alpha);
 		}
 
-		// Render active physical pouring liquid cascades gushing from under the "Wash" button!
-		for (const c of this.cascades) {
-			this.drawPourCascade(ctx, c);
-		}
+		// Render active real studio-photographed pouring stream, splash waves & breaking crown
+		for (const s of this.sprites) {
+			if (s.delay > 0) continue;
+			const img = this.getSpriteImage(s.kind);
+			if (!img || !img.complete || img.naturalWidth === 0) continue;
 
-		// Render flying splashing droplets
-		for (const d of this.splashDrops) {
-			const alpha = Math.min(0.92, (d.life / d.maxLife) * 1.35);
-			const speed = Math.hypot(d.vx, d.vy);
-			const angle = Math.atan2(d.vy, d.vx) - Math.PI * 0.5;
+			const t = Math.max(0, Math.min(1, s.elapsed / s.duration));
+			const ease = easeOutCubic(t);
+			const fadeIn = smoothstep(t / 0.11);
+			const fadeOut = 1 - smoothstep((t - 0.56) / 0.44);
+			const alpha = s.peakAlpha * fadeIn * fadeOut;
+			if (alpha <= 0.01) continue;
+
+			const scale = s.scaleStart + (s.scaleEnd - s.scaleStart) * ease;
+			const rot = s.rotStart + (s.rotEnd - s.rotStart) * ease;
+			const aspect = img.naturalHeight / img.naturalWidth;
+			const drawW = s.baseWidth * scale;
+			const drawH = drawW * aspect * (1 + (s.scaleYBoost - 1) * ease);
+
 			ctx.save();
-			ctx.translate(d.x, d.y);
-			ctx.rotate(angle);
-			const stretch = 1 + Math.min(0.9, speed / 950);
-			this.drawWaterBead(ctx, 0, 0, d.radius, alpha, stretch);
+			// Clip strictly beneath sticky header so water visibly pours out from under "Wash"
+			ctx.beginPath();
+			ctx.rect(0, s.clipY, this.viewW, Math.max(0, this.viewH - s.clipY));
+			ctx.clip();
+
+			ctx.globalAlpha = alpha;
+			ctx.translate(s.x, s.y);
+			ctx.rotate(rot);
+			if (s.flipX) ctx.scale(-1, 1);
+
+			if (s.kind === 'pour') {
+				// Anchor pour plate near top-center spout so the neck pours straight out from under Wash
+				ctx.drawImage(img, -drawW * 0.5, -drawH * 0.14, drawW, drawH);
+			} else {
+				ctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+			}
 			ctx.restore();
+		}
+
+		// Render flying real photographed water droplets scattering across the page
+		for (const d of this.splashDrops) {
+			if (d.delay > 0) continue;
+			const alpha = Math.min(0.92, (d.life / d.maxLife) * 1.45);
+			const angle = Math.atan2(d.vy, d.vx) - Math.PI * 0.5;
+			this.drawPhotoDroplet(ctx, d.x, d.y, d.size, d.dropIdx, angle, alpha);
 		}
 
 		// Subtle evaporating dry wisps behind moving blotter towels
@@ -890,253 +1104,29 @@ export class WaterSpillEngine {
 		ctx.restore();
 	}
 
-	/** Traces a smooth midpoint-quadratic curve through a list of 2D points */
-	private traceSmoothCurve(
-		ctx: CanvasRenderingContext2D,
-		pts: Array<{ x: number; y: number }>,
-		moveFirst: boolean,
-		offsetY = 0
-	): void {
-		if (pts.length === 0) return;
-		if (moveFirst) {
-			ctx.moveTo(pts[0].x, pts[0].y + offsetY);
-		} else {
-			ctx.lineTo(pts[0].x, pts[0].y + offsetY);
-		}
-		if (pts.length === 1) return;
-		for (let i = 1; i < pts.length - 1; i++) {
-			const midX = (pts[i].x + pts[i + 1].x) * 0.5;
-			const midY = (pts[i].y + pts[i + 1].y) * 0.5 + offsetY;
-			ctx.quadraticCurveTo(pts[i].x, pts[i].y + offsetY, midX, midY);
-		}
-		const last = pts[pts.length - 1];
-		ctx.lineTo(last.x, last.y + offsetY);
-	}
-
-	/**
-	 * Renders a realistic translucent glassy pouring liquid sheet fanning down from the
-	 * top header "Wash" button, with soft refractive flow bands and a glossy splash crest.
-	 */
-	private drawPourCascade(ctx: CanvasRenderingContext2D, c: PourCascade): void {
-		const yTop = Math.max(c.originY, c.tailY);
-		const yBotMax = Math.min(this.viewH + 40, c.frontY);
-		if (yBotMax <= yTop + 4) return;
-
-		const samples = 32;
-		const leftPts: Array<{ x: number; y: number }> = [];
-		const rightPts: Array<{ x: number; y: number }> = [];
-		const stepsY = 18;
-
-		for (let i = 0; i <= stepsY; i++) {
-			const t = i / stepsY;
-			const y = yTop + (yBotMax - yTop) * t;
-			const span = this.getCascadeSpanAtY(c, y);
-			const edgeRipple = Math.sin(y * 0.022 - c.elapsed * 14) * (5 + t * 7);
-			leftPts.push({ x: span.left + edgeRipple, y });
-			rightPts.push({ x: span.right - edgeRipple, y });
-		}
-
-		const botSpan = this.getCascadeSpanAtY(c, yBotMax);
-		const crestPts: Array<{ x: number; y: number }> = [];
-		for (let i = 0; i <= samples; i++) {
-			const u = i / samples;
-			const x = botSpan.right + (botSpan.left - botSpan.right) * u;
-			const y = Math.max(yTop + 4, Math.min(this.viewH + 60, this.getWaveFrontAtX(c, x)));
-			crestPts.push({ x, y });
-		}
-
-		const leftReversed = [...leftPts].reverse();
-
-		ctx.save();
-		// Clip strictly below sticky header so liquid visibly pours OUT from beneath "Wash"
-		ctx.beginPath();
-		ctx.rect(0, c.originY, this.viewW, Math.max(0, this.viewH - c.originY));
-		ctx.clip();
-
-		// 1. Translucent glassy water sheet body (smooth organic curves)
-		ctx.beginPath();
-		this.traceSmoothCurve(ctx, rightPts, true);
-		this.traceSmoothCurve(ctx, crestPts, false);
-		this.traceSmoothCurve(ctx, leftReversed, false);
-		ctx.closePath();
-
-		const bodyGrad = ctx.createLinearGradient(c.originX, yTop, c.originX, yBotMax);
-		bodyGrad.addColorStop(0, 'rgba(226, 236, 240, 0.44)');
-		bodyGrad.addColorStop(0.26, 'rgba(202, 218, 224, 0.22)');
-		bodyGrad.addColorStop(0.76, 'rgba(208, 224, 230, 0.25)');
-		bodyGrad.addColorStop(1, 'rgba(242, 248, 250, 0.44)');
-		ctx.fillStyle = bodyGrad;
-		ctx.fill();
-
-		// 2. Soft, wide, feathered caustic light & shadow flow bands inside the liquid sheet
-		ctx.save();
-		ctx.clip();
-		ctx.lineCap = 'round';
-		ctx.lineJoin = 'round';
-		const bandCount = 8;
-		const ribbonSteps = 22;
-		for (let r = 0; r < bandCount; r++) {
-			const frac = (r + 0.5) / bandCount;
-			const phase = r * 1.9 + c.elapsed * (8.5 + (r % 3) * 2.2);
-			const pts: Array<{ x: number; y: number }> = [];
-			for (let k = 0; k <= ribbonSteps; k++) {
-				const fracY = k / ribbonSteps;
-				const ky = yTop + (yBotMax - yTop) * fracY;
-				const span = this.getCascadeSpanAtY(c, ky);
-				const wobble = Math.sin(ky * 0.015 - phase) * (6 + fracY * 14);
-				const kx = span.left + (span.right - span.left) * frac + wobble;
-				pts.push({ x: kx, y: ky });
-			}
-
-			// Wide, soft refractive water-volume depth wave (subtle cool shadow)
-			ctx.beginPath();
-			this.traceSmoothCurve(ctx, pts, true);
-			ctx.strokeStyle = 'rgba(34, 48, 54, 0.075)';
-			ctx.lineWidth = 22 + (r % 3) * 10;
-			ctx.stroke();
-
-			// Broad feathered liquid specular highlight band (no crisp wireframe lines)
-			const highlightPts = pts.map((pt) => ({ x: pt.x - 4, y: pt.y }));
-			ctx.beginPath();
-			this.traceSmoothCurve(ctx, highlightPts, true);
-			ctx.strokeStyle = r % 2 === 0 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(234, 244, 248, 0.16)';
-			ctx.lineWidth = r % 2 === 0 ? 11 : 16;
-			ctx.stroke();
-
-			// Soft inner glossy shimmer on alternate bands
-			if (r % 2 === 0) {
-				ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-				ctx.lineWidth = 4.2;
-				ctx.stroke();
-			}
-		}
-
-		// Subtle horizontal translucent surface wave ripples rolling down the sheet
-		for (let w = 0; w < 3; w++) {
-			const rippleFrac = ((c.elapsed * 1.35 + w * 0.34) % 1);
-			const ry = yTop + (yBotMax - yTop) * rippleFrac;
-			const rSpan = this.getCascadeSpanAtY(c, ry);
-			const rWidth = rSpan.right - rSpan.left;
-			if (rWidth < 40) continue;
-			const rGrad = ctx.createLinearGradient(rSpan.left, ry, rSpan.right, ry);
-			rGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-			rGrad.addColorStop(0.25, 'rgba(255, 255, 255, 0.18)');
-			rGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.26)');
-			rGrad.addColorStop(0.75, 'rgba(255, 255, 255, 0.14)');
-			rGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-			ctx.beginPath();
-			ctx.moveTo(rSpan.left, ry);
-			ctx.quadraticCurveTo(
-				(rSpan.left + rSpan.right) * 0.5,
-				ry + 18 + Math.sin(c.elapsed * 9 + w) * 6,
-				rSpan.right,
-				ry
-			);
-			ctx.strokeStyle = rGrad;
-			ctx.lineWidth = 10;
-			ctx.stroke();
-		}
-		ctx.restore();
-
-		// 3. Soft glossy meniscus along the curved leading splash crest
-		ctx.lineCap = 'round';
-		ctx.lineJoin = 'round';
-
-		// Soft refractive cast shadow directly underneath the rolling water lip
-		ctx.beginPath();
-		this.traceSmoothCurve(ctx, crestPts, true, 5);
-		ctx.strokeStyle = 'rgba(26, 36, 42, 0.16)';
-		ctx.lineWidth = 10;
-		ctx.stroke();
-
-		ctx.beginPath();
-		this.traceSmoothCurve(ctx, crestPts, true, 3);
-		ctx.strokeStyle = 'rgba(28, 40, 46, 0.22)';
-		ctx.lineWidth = 4.5;
-		ctx.stroke();
-
-		// Translucent rolling liquid cushion
-		ctx.beginPath();
-		this.traceSmoothCurve(ctx, crestPts, true, 0.5);
-		ctx.strokeStyle = 'rgba(236, 245, 248, 0.52)';
-		ctx.lineWidth = 6.5;
-		ctx.stroke();
-
-		// Crisp wet specular sheen riding the top of the wave lip
-		ctx.beginPath();
-		this.traceSmoothCurve(ctx, crestPts, true, -0.5);
-		ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
-		ctx.lineWidth = 2.1;
-		ctx.stroke();
-
-		// Tiny glossy spray beads hugging the crest for physical liquid texture
-		for (let i = 2; i < crestPts.length - 2; i += 3) {
-			const pt = crestPts[i];
-			const jitter = Math.sin(i * 4.7 + c.elapsed * 12) * 5;
-			this.drawWaterBead(ctx, pt.x + jitter, pt.y + 1.5, 2.1 + (i % 3) * 0.85, 0.62, 1.0);
-		}
-
-		// 4. Glossy pouring lip right under "Wash" while actively pouring
-		if (c.elapsed <= c.pourDuration + 0.08) {
-			const lipFade = c.elapsed <= c.pourDuration ? 1 : Math.max(0, 1 - (c.elapsed - c.pourDuration) / 0.08);
-			const lipGrad = ctx.createRadialGradient(c.originX, c.originY + 6, 4, c.originX, c.originY + 12, 48);
-			lipGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.76 * lipFade).toFixed(3)})`);
-			lipGrad.addColorStop(0.52, `rgba(214, 230, 236, ${(0.38 * lipFade).toFixed(3)})`);
-			lipGrad.addColorStop(1, 'rgba(214, 230, 236, 0)');
-			ctx.fillStyle = lipGrad;
-			ctx.beginPath();
-			ctx.ellipse(c.originX, c.originY + 8, 46, 15, 0, 0, Math.PI * 2);
-			ctx.fill();
-		}
-
-		ctx.restore();
-	}
-
-	/** Draws a realistic clear lens-like water droplet with cast shadow, dark rim refraction & specular dot */
-	private drawWaterBead(
+	private drawPhotoDroplet(
 		ctx: CanvasRenderingContext2D,
 		x: number,
 		y: number,
-		r: number,
-		alpha: number,
-		stretchY = 1.0
+		size: number,
+		dropIdx: number,
+		rotation: number,
+		alpha: number
 	): void {
 		const a = Math.max(0, Math.min(1, alpha));
-		if (a < 0.02 || r < 0.8) return;
+		if (a < 0.02 || size < 3) return;
+		const img = this.dropImgs.length > 0 ? this.dropImgs[dropIdx % this.dropImgs.length] : null;
+		if (!img || !img.complete || img.naturalWidth === 0) return;
+
+		const aspect = img.naturalHeight / img.naturalWidth;
+		const drawW = size;
+		const drawH = size * aspect;
 
 		ctx.save();
+		ctx.globalAlpha = a;
 		ctx.translate(x, y);
-		ctx.scale(1, stretchY);
-
-		// Soft cast shadow offset down-right
-		ctx.beginPath();
-		ctx.arc(r * 0.34, r * 0.44, r * 0.96, 0, Math.PI * 2);
-		ctx.fillStyle = `rgba(20, 26, 28, ${(0.22 * a).toFixed(3)})`;
-		ctx.fill();
-
-		// Clear refractive liquid lens interior
-		const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, r * 0.08, 0, 0, r);
-		grad.addColorStop(0, `rgba(255, 255, 255, ${(0.45 * a).toFixed(3)})`);
-		grad.addColorStop(0.55, `rgba(210, 224, 228, ${(0.18 * a).toFixed(3)})`);
-		grad.addColorStop(0.88, `rgba(42, 54, 60, ${(0.28 * a).toFixed(3)})`);
-		grad.addColorStop(1, `rgba(26, 34, 38, ${(0.36 * a).toFixed(3)})`);
-		ctx.beginPath();
-		ctx.arc(0, 0, r, 0, Math.PI * 2);
-		ctx.fillStyle = grad;
-		ctx.fill();
-
-		// Crisp bright specular glint on upper-left curve
-		ctx.beginPath();
-		ctx.ellipse(-r * 0.3, -r * 0.3, Math.max(0.7, r * 0.26), Math.max(0.5, r * 0.17), -0.6, 0, Math.PI * 2);
-		ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * a).toFixed(3)})`;
-		ctx.fill();
-
-		// Subtle lower-right caustic bounce light
-		ctx.beginPath();
-		ctx.arc(r * 0.24, r * 0.28, Math.max(0.5, r * 0.16), 0, Math.PI * 2);
-		ctx.fillStyle = `rgba(244, 250, 252, ${(0.46 * a).toFixed(3)})`;
-		ctx.fill();
-
+		ctx.rotate(rotation);
+		ctx.drawImage(img, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
 		ctx.restore();
 	}
 }
