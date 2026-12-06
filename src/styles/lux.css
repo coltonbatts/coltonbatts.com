@@ -239,14 +239,20 @@ img {
   list-style: none;
 }
 
-.lux-nav__links a {
+.lux-nav__links a,
+.lux-nav__wash {
   font-size: 0.8125rem;
   font-weight: 400;
   color: var(--ink-secondary);
   transition: color 0.3s var(--ease-lux);
 }
 
-.lux-nav__links a:hover {
+.lux-nav__wash {
+  color: var(--ink-muted);
+}
+
+.lux-nav__links a:hover,
+.lux-nav__wash:hover {
   color: var(--ink);
 }
 
@@ -821,8 +827,24 @@ img {
 }
 
 @media (max-width: 720px) {
+  .lux-header .lux-wrap {
+    padding-inline: 1rem;
+  }
+  .lux-nav {
+    gap: 0.75rem;
+  }
+  .lux-brand {
+    font-size: 0.75rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
   .lux-nav__links {
-    gap: 1.15rem;
+    gap: 0.62rem;
+  }
+  .lux-nav__links a,
+  .lux-nav__wash {
+    font-size: 0.71rem;
+    white-space: nowrap;
   }
   .lux-hero__meta > span {
     padding-right: 4.5rem;

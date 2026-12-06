@@ -256,19 +256,6 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 
 					<button
 						type="button"
-						class="wax-tray__action"
-						data-wax-clear
-						aria-label="Clean page with water"
-						title="Clean page"
-					>
-						<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-							<path d="M8 2.2C8 2.2 3.8 7.1 3.8 9.9C3.8 12.22 5.68 14 8 14C10.32 14 12.2 12.22 12.2 9.9C12.2 7.1 8 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
-							<path d="M6.1 10.4C6.2 11.4 6.9 12.1 7.9 12.2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
-						</svg>
-					</button>
-
-					<button
-						type="button"
 						class="wax-tray__action wax-tray__action--sound"
 						data-wax-sound
 						aria-pressed="false"
@@ -1142,7 +1129,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 	const spillBtn = document.querySelector<HTMLButtonElement>('[data-wax-spill]');
 	const gatherBtn = document.querySelector<HTMLButtonElement>('[data-wax-gather]');
 	const undoBtn = document.querySelector<HTMLButtonElement>('[data-wax-undo]');
-	const clearBtn = document.querySelector<HTMLButtonElement>('[data-wax-clear]');
+	const washBtn = document.querySelector<HTMLButtonElement>('[data-lux-wash]');
 	const soundBtn = document.querySelector<HTMLButtonElement>('[data-wax-sound]');
 	const swatchEl = document.querySelector<HTMLElement>('[data-wax-swatch]');
 	const stickBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-wax-stick]'));
@@ -1167,7 +1154,6 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		spillBtn &&
 		gatherBtn &&
 		undoBtn &&
-		clearBtn &&
 		soundBtn &&
 		swatchEl
 	) {
@@ -1216,12 +1202,10 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			reducedMotion: reducedMql.matches,
 			onWordKnocked(intensity) {
 				foley.playTypeKnock(intensity);
-				syncClearButton();
 				scheduleAutonomousCaretakers();
 			},
 			onWordStraightened() {
 				foley.playTypeStraighten();
-				syncClearButton();
 			},
 		});
 
@@ -1516,7 +1500,6 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			stage,
 			({ strokeCount, activeStickId }) => {
 				undoBtn.disabled = strokeCount === 0;
-				syncClearButton();
 				updateStickUI(activeStickId);
 				updateCursor(activeStickId);
 				updateSwatch(heldStickId ?? hoveredStickId ?? activeStickId);
@@ -1536,15 +1519,23 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			}
 		);
 
-		const waterEngine = new WaterSpillEngine(waterShadeCanvas, waterSheenCanvas, (wetness01) => {
-			if (wetness01 > 0.01) {
-				document.body.classList.add('is-paper-wet');
-				document.body.style.setProperty('--paper-wet', wetness01.toFixed(3));
-			} else {
-				document.body.classList.remove('is-paper-wet');
-				document.body.style.removeProperty('--paper-wet');
+		const waterEngine = new WaterSpillEngine(
+			waterShadeCanvas,
+			waterSheenCanvas,
+			(wetness01) => {
+				if (wetness01 > 0.01) {
+					document.body.classList.add('is-paper-wet');
+					document.body.style.setProperty('--paper-wet', wetness01.toFixed(3));
+				} else {
+					document.body.classList.remove('is-paper-wet');
+					document.body.style.removeProperty('--paper-wet');
+				}
+			},
+			(clientX, clientY, vx, vy) => {
+				// Falling waterfall splash lightly jostles a couple monograph words askew
+				typeEngine.impactAt(clientX, clientY, vx, vy, 30);
 			}
-		});
+		);
 
 		const caretakers = new GalleryCaretakers({
 			canvas: caretakersCanvas,
@@ -1562,16 +1553,8 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				onMopTick() {
 					foley.playWetMop();
 				},
-				onComplete() {
-					syncClearButton();
-				},
 			},
 		});
-
-		function syncClearButton() {
-			// Comedy-of-errors "Clean Page" water button is always clickable!
-			clearBtn!.disabled = false;
-		}
 
 		function scheduleAutonomousCaretakers(delayMs = 4200) {
 			if (idleCaretakerTimer !== null) {
@@ -1590,7 +1573,17 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			idleCaretakerTimer = window.setTimeout(() => {
 				idleCaretakerTimer = null;
 				if (document.body.classList.contains('is-modal-open')) return;
-				if (caretakers.isActive() || heldStickId !== null || engine.isExternalStrokeActive()) return;
+				if (
+					caretakers.isActive() ||
+					waterEngine.isPouring() ||
+					heldStickId !== null ||
+					engine.isExternalStrokeActive()
+				) {
+					if (waterEngine.isPouring()) {
+						scheduleAutonomousCaretakers(900);
+					}
+					return;
+				}
 				const stillMessy =
 					engine.getTotalDrawnPoints() >= 14 ||
 					engine.getStrokeCount() >= 2 ||
@@ -2067,32 +2060,34 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		scrollBtn.addEventListener('click', () => engine.setActiveStick(null));
 		undoBtn.addEventListener('click', () => engine.undo());
 
-		clearBtn.addEventListener('click', () => {
+		washBtn?.addEventListener('click', () => {
 			foley.unlock();
 
-			// Under prefers-reduced-motion, clean calmly without water animation
+			// Under prefers-reduced-motion, clean calmly without pouring animation
 			if (reducedMql.matches) {
 				caretakers.finishImmediately();
 				return;
 			}
 
-			// Comedy of errors: clicking "Clean Page" splashes water across the whole sheet of paper,
-			// darkening the cotton rag and cockling it into damp 3D wrinkles!
-			const viewW = document.documentElement.clientWidth || window.innerWidth;
-			const viewTop = window.scrollY;
-			const splashClientX = viewW * (0.34 + Math.random() * 0.34);
-			const splashClientY = window.innerHeight * (0.28 + Math.random() * 0.3);
+			// Pour an actual visible liquid waterfall straight down from beneath the "Wash" button!
+			const btnRect = washBtn.getBoundingClientRect();
+			const headerEl = document.querySelector<HTMLElement>('.lux-header');
+			const headerBottom = headerEl ? headerEl.getBoundingClientRect().bottom : btnRect.bottom;
+			const originX = btnRect.left + btnRect.width * 0.5;
+			const originY = Math.max(48, headerBottom - 1);
 
 			foley.playWaterPour();
-			waterEngine.splashWholeSheet(splashClientX, splashClientY, false);
-			engine.bleedNearPoint(splashClientX + window.scrollX, splashClientY + viewTop, 260);
+			waterEngine.pourFromTop(originX, originY, false);
+			engine.bleedNearPoint(originX + window.scrollX, originY + window.scrollY + 260, 420);
 
+			// The waterfall splashing past the right gutter startles the hanging DRAW box!
 			if (!isMobile()) {
-				rope.impulse(-3.2, 2.5, -0.22);
+				rope.impulse(-4.8, 4.0, -0.38);
 			}
 
-			// Tiny helpers rush out with blotting towels ~1.7s later to dry & flatten the wrinkled sheet!
-			scheduleAutonomousCaretakers(1750);
+			// Give the visitor ~2.1s to watch the physical water pour, splash & wrinkle the sheet
+			// before the tiny helpers rush out with blotting towels to dry it!
+			scheduleAutonomousCaretakers(2100);
 		});
 
 		soundBtn.addEventListener('click', () => {
