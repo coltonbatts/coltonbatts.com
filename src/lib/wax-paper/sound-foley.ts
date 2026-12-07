@@ -25,6 +25,7 @@ export class TactileFoleyEngine {
 	private lastRattleAt = 0;
 	private lastDripAt = 0;
 	private lastTrickleAt = 0;
+	private lastSmudgeAt = 0;
 
 	public isMuted(): boolean {
 		return this.muted;
@@ -543,6 +544,21 @@ export class TactileFoleyEngine {
 
 		const t = ctx.currentTime;
 		this.triggerNoiseBurst(ctx, t, 1180 + Math.random() * 420, 2.6, 0.032, 0.11);
+	}
+
+	/** Whisper-quiet wet fingertip smudge swoosh when swiping across active wet pigment */
+	public playWetSmudge(intensity = 0.45): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastSmudgeAt < 135) return;
+		this.lastSmudgeAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const amp = Math.min(0.85, Math.max(0.18, intensity));
+		this.triggerNoiseBurst(ctx, t, 760 + Math.random() * 420, 1.55, amp * 0.075, 0.088);
 	}
 
 	public destroy(): void {

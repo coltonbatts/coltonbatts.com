@@ -193,6 +193,42 @@ export class CrayonFloorPhysics {
 		return this.bodies.size;
 	}
 
+	/**
+	 * Impart a playful wet-floor skid & rotational clack impulse to any dropped crayons
+	 * resting along the viewport floor when a Wash waterfall splashes down from the header!
+	 */
+	public applySplashImpulse(originClientX: number): void {
+		if (this.reducedMotion || this.bodies.size === 0) return;
+		const viewW = Math.max(320, window.innerWidth);
+		let wokeAny = false;
+		let clacked = 0;
+
+		for (const b of this.bodies.values()) {
+			if (b.state !== 'active') continue;
+			b.sleeping = false;
+			b.restingFrames = 0;
+
+			// Splash cascades down-left from the top-right Wash spout; push crayons away with lively skid
+			const deltaX = b.x - originClientX;
+			const proximity = 1 - Math.min(0.65, Math.abs(deltaX) / viewW);
+			const dir = deltaX <= 24 ? -1 : 1;
+			const horizImpulse = dir * (220 + Math.random() * 260) * (0.65 + proximity * 0.55);
+			b.vx += horizImpulse;
+			b.vy = Math.min(b.vy, -(95 + Math.random() * 135) * (0.7 + proximity * 0.4));
+			b.angVel += dir * (2.6 + Math.random() * 3.8);
+			wokeAny = true;
+
+			if (clacked < 2 && Math.random() < 0.75) {
+				this.emitCrayonImpact(b, 0.34 + proximity * 0.22);
+				clacked++;
+			}
+		}
+
+		if (wokeAny) {
+			this.wake();
+		}
+	}
+
 	/** Spawn a crayon into physical floor space from a given viewport point and velocity */
 	public dropCrayon(stickId: string, origin: DropOrigin): boolean {
 		if (this.bodies.has(stickId)) return false;

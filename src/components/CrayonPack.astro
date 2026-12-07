@@ -1607,6 +1607,9 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			onWetStrokeDrip() {
 				scheduleAutonomousCaretakers(3400);
 			},
+			onWetSmudge(intensity) {
+				foley.playWetSmudge(intensity);
+			},
 		});
 
 		waterEngine.setBeadPigmentProbe((pageX, pageY, vy) => pigmentMelt?.probePigmentAt(pageX, pageY, vy) ?? null);
@@ -2121,6 +2124,21 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 							lastFlickImpactAt = now;
 						}
 					}
+
+					// Interactive live wet cursor smudge when swiping across active wet pigment without holding a crayon
+					if (
+						!engine.getActiveStick() &&
+						heldStickId === null &&
+						!dragState &&
+						!nailDrag &&
+						!document.body.classList.contains('is-modal-open')
+					) {
+						if (pigmentMelt?.handlePointerSmudge(e.pageX, e.pageY, vx, vy)) {
+							if (!caretakers.isActive()) {
+								scheduleAutonomousCaretakers(3200);
+							}
+						}
+					}
 				}
 				lastPointerX = e.clientX;
 				lastPointerY = e.clientY;
@@ -2167,20 +2185,36 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				return;
 			}
 
+			const isDoubleWash = waterEngine.hasWater() || (pigmentMelt?.hasMovingDrips() ?? false);
+			if (caretakers.isRunningAutonomously() || caretakers.hasPendingResidues()) {
+				// Let the splash & pigment melt play out cleanly before helpers emerge
+				caretakers.recallPolitely();
+			}
+
 			// Pour an actual visible liquid waterfall straight down from beneath the "Wash" button!
 			foley.playWaterPour();
 			waterEngine.pourFromTop(originX, originY, false);
-			pigmentMelt?.notifyWaterPoured();
+			pigmentMelt?.notifyWaterPoured(isDoubleWash);
 
 			// The waterfall splashing past the right gutter startles the hanging DRAW box!
 			if (!isMobile()) {
-				rope.impulse(-4.8, 4.0, -0.38);
+				rope.impulse(isDoubleWash ? -6.2 : -4.8, isDoubleWash ? 4.8 : 4.0, -0.42);
 			}
 
-			// Give the visitor ~2.8s when crayon marks are present so they can watch the water splash,
-			// pigment melt, cockled-valley drips, and wet-into-wet color mixing before helpers emerge!
-			const hasPigmentMarks = engine.getTotalDrawnPoints() > 0 || engine.getStrokeCount() > 0;
-			scheduleAutonomousCaretakers(hasPigmentMarks ? 2800 : 2100);
+			// If dropped crayons are resting on the viewport floor, splash-skid them playfully as the wave lands!
+			if (floorPhysics.getDroppedCount() > 0) {
+				window.setTimeout(() => {
+					floorPhysics.applySplashImpulse(originX);
+				}, 190);
+			}
+
+			// Give the visitor ~2.8s (or ~3.1s on double-wash deluge) when crayon marks are present so they
+			// can watch the water splash, pigment melt, seam catch, and wet-into-wet mixing before helpers emerge!
+			const hasPigmentMarks =
+				engine.getTotalDrawnPoints() > 0 ||
+				engine.getStrokeCount() > 0 ||
+				(pigmentMelt?.getUncleanedCount() ?? 0) > 0;
+			scheduleAutonomousCaretakers(hasPigmentMarks ? (isDoubleWash ? 3100 : 2800) : 2100);
 		});
 
 		soundBtn.addEventListener('click', () => {
