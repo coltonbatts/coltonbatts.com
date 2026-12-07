@@ -5,6 +5,7 @@ import type { WaterSpillEngine } from './water-spill';
 
 interface ClusteredDripMember {
 	id: number;
+	minY: number;
 	maxY: number;
 	endDx: number;
 	endY: number;
@@ -17,6 +18,23 @@ interface DampFootprint {
 	x: number;
 	y: number;
 	angle: number;
+	life: number;
+	maxLife: number;
+	r: number;
+	g: number;
+	b: number;
+	tinted: boolean;
+}
+
+interface WringFleck {
+	x: number;
+	y: number;
+	vx: number;
+	vy: number;
+	r: number;
+	g: number;
+	b: number;
+	size: number;
 	life: number;
 	maxLife: number;
 }
@@ -53,15 +71,19 @@ type HelperJob =
 	| {
 			kind: 'erase_stroke';
 			strokeId: number;
+			sourceStrokeId?: number | null;
 			dripId?: number;
 			clusterDrips?: ClusteredDripMember[];
 			isDrip: boolean;
+			bottomUp?: boolean;
 			eraseRadius: number;
 			pigment: string;
 			points: Array<{ dx: number; y: number }>;
 			pointIndex: number;
 			reachedStart: boolean;
 			leaveResidue: boolean;
+			residueDx?: number;
+			residueY?: number;
 			lastEraseX: number | null;
 			lastEraseY: number | null;
 	  }
@@ -78,6 +100,10 @@ type HelperJob =
 			x: number;
 			y: number;
 			radius: number;
+			sweepHalfW: number;
+			sweepHalfH: number;
+			sweepWaypoints: Vec2[];
+			waypointIndex: number;
 			holdTime: number;
 			lastMopX: number | null;
 			lastMopY: number | null;
@@ -95,7 +121,15 @@ interface ResidueSpot {
 	pigment: string;
 }
 
-type AgentPhase = 'peeking' | 'hopping_out' | 'working' | 'returning' | 'tucking' | 'done';
+type AgentPhase =
+	| 'peeking'
+	| 'double_take'
+	| 'hopping_out'
+	| 'working'
+	| 'admiring'
+	| 'returning'
+	| 'tucking'
+	| 'done';
 
 interface PrintPortal {
 	el: HTMLElement;
@@ -155,9 +189,14 @@ interface CaretakerAgent {
 	scale: number;
 	phase: AgentPhase;
 	phaseTime: number;
+	wantsDoubleTake: boolean;
+	doubleTakeDuration: number;
+	wantsAdmire: boolean;
 	stridePhase: number;
 	scrubPhase: number;
 	shoveTimer: number;
+	wringTimer: number;
+	wringDuration: number;
 	isScrubbing: boolean;
 	isMopping: boolean;
 	isWalking: boolean;
@@ -172,6 +211,9 @@ interface CaretakerAgent {
 	stainAlpha: number;
 	footprintCarry: number;
 	footprintSide: -1 | 1;
+	wetFootprintsRemaining: number;
+	lastWalkMopX: number | null;
+	lastWalkMopY: number | null;
 }
 
 const PRINT_SELECTORS = '.lux-hero__plate-btn, .lux-print__trigger';
@@ -235,6 +277,7 @@ export class GalleryCaretakers {
 	private portals: PrintPortal[] = [];
 	private agents: CaretakerAgent[] = [];
 	private footprints: DampFootprint[] = [];
+	private wringFlecks: WringFleck[] = [];
 	private pendingResidues: ResidueSpot[] = [];
 	private residueTimer: number | null = null;
 	private rafId: number | null = null;
@@ -338,28 +381,31 @@ export class GalleryCaretakers {
 		}
 
 		this.isAutonomousRun = autonomous;
-		this.currentWave = 1;
 		if (!autonomous) {
+			this.currentWave = 1;
 			this.followupWaveCount = 0;
+		} else if (this.followupWaveCount === 0) {
+			this.currentWave = 1;
 		}
 
-		// Build real intact jobs (strokes and melted drip trails stay intact polylines so nothing is ever skipped!)
+		// Build intact jobs: couple every melted drip with its parent stroke and plan
+		// ONE crisp final dried teardrop bead at the bottom of a hero run for Wave 2 comedic payoff!
 		const rawJobs: HelperJob[] = [];
 
-		// Prefer leaving 1–2 tiny stubborn pooled drip-bottom beads for the Wave 2 detail-inspector
-		// when melted drips exist; otherwise fall back to 1–2 stroke smears as before.
 		const totalPigmentJobs = paths.length + dripPaths.length;
-		const residueSlots = totalPigmentJobs >= 2 ? 2 : totalPigmentJobs === 1 ? 1 : 0;
+		const residueSlots = dripPaths.length > 0 ? 1 : totalPigmentJobs >= 2 ? 1 : 0;
 		let residuesPlanned = 0;
 
-		// Pick the longest melted drips first for Wave 2 pooled-bead residue payoff
+		// Pick the single longest HERO melted drip for Wave 2 pooled-bead residue payoff
 		const dripResidueIds = new Set<number>();
 		if (dripPaths.length > 0 && residueSlots > 0) {
-			const longestDrips = [...dripPaths].sort((a, b) => b.maxY - b.minY - (a.maxY - a.minY));
-			for (let i = 0; i < Math.min(residueSlots, longestDrips.length); i++) {
-				dripResidueIds.add(longestDrips[i].id);
-				residuesPlanned++;
-			}
+			const longestDrips = [...dripPaths].sort((a, b) => {
+				const roleBonusA = a.role === 'hero' ? 180 : a.role === 'medium' ? 60 : 0;
+				const roleBonusB = b.role === 'hero' ? 180 : b.role === 'medium' ? 60 : 0;
+				return b.maxY - b.minY + roleBonusB - (a.maxY - a.minY + roleBonusA);
+			});
+			dripResidueIds.add(longestDrips[0].id);
+			residuesPlanned++;
 		}
 
 		for (let i = 0; i < paths.length; i++) {
@@ -370,8 +416,9 @@ export class GalleryCaretakers {
 			rawJobs.push({
 				kind: 'erase_stroke',
 				strokeId: p.id,
+				sourceStrokeId: p.id,
 				isDrip: false,
-				eraseRadius: Math.max(34, p.eraseRadius ?? 34),
+				eraseRadius: Math.max(38, p.eraseRadius ?? 38),
 				pigment: p.pigment,
 				points: p.points.map((pt) => ({ ...pt })),
 				pointIndex: 0,
@@ -382,7 +429,7 @@ export class GalleryCaretakers {
 			});
 		}
 
-		// Cluster nearby parallel drip runs into coherent wide-towel sweeping passes
+		// Cluster nearby parallel drip runs into coherent bottom-to-top catching passes!
 		const clusteredDripJobs = this.buildClusteredDripJobs(dripPaths, dripResidueIds);
 		for (const dj of clusteredDripJobs) {
 			rawJobs.push(dj);
@@ -397,12 +444,18 @@ export class GalleryCaretakers {
 		}
 
 		for (const spot of wetSpots) {
+			const sw = spot.sweepHalfW ?? 34;
+			const sh = spot.sweepHalfH ?? 24;
 			rawJobs.push({
 				kind: 'mop_water',
 				spotId: spot.id,
 				x: spot.x,
 				y: spot.y,
-				radius: spot.radius,
+				radius: Math.min(78, Math.max(60, spot.radius)),
+				sweepHalfW: sw,
+				sweepHalfH: sh,
+				sweepWaypoints: this.buildMopSweepWaypoints(spot.x, spot.y, sw, sh, spot.peakX, spot.peakY),
+				waypointIndex: 0,
 				holdTime: 0,
 				lastMopX: null,
 				lastMopY: null,
@@ -420,6 +473,7 @@ export class GalleryCaretakers {
 
 		if (rawJobs.length === 0) return false;
 
+		this.pigmentMelt?.syncMarkedPrintElements();
 		const mobile = window.innerWidth <= 768;
 		const totalComplexity = paths.length * 2 + dripPaths.length + wetSpots.length + displacedWords.length;
 		const desiredCount =
@@ -429,12 +483,40 @@ export class GalleryCaretakers {
 		return true;
 	}
 
+	private buildMopSweepWaypoints(
+		cx: number,
+		cy: number,
+		halfW: number,
+		halfH: number,
+		peakX?: number,
+		peakY?: number
+	): Vec2[] {
+		const docW = document.documentElement.clientWidth || window.innerWidth;
+		const clampX = (v: number) => Math.max(6, Math.min(docW - 6, v));
+		const clampY = (v: number) => Math.max(58, v);
+		const px = clampX(peakX ?? cx);
+		const py = clampY(peakY ?? cy);
+		if (halfW < 26 && halfH < 22) {
+			return [{ x: px, y: py }];
+		}
+		// Compact 3-point sweep that covers both sides AND finishes directly on the exact wettest peak pixel
+		// (guarantees zero corner patches are ever left behind at viewport edges!)
+		const dx = Math.max(28, Math.min(78, halfW * 0.92));
+		const dy = Math.max(22, Math.min(48, halfH * 0.85));
+		return [
+			{ x: clampX(cx - dx), y: clampY(cy - dy * 0.55) },
+			{ x: clampX(cx + dx), y: clampY(cy - dy * 0.15) },
+			{ x: px, y: py },
+		];
+	}
+
 	/**
 	 * Wave 2 comedic follow-up: after Wave 1 trots proudly back under the photo,
-	 * a fresh tiny inspector peeks back out to polish the 1–2 stubborn smears left behind!
+	 * a single detail-oriented inspector peeks back out, spots the final dried teardrop bead,
+	 * scrubs it clean with two firm circles, pauses a beat to admire the spotless wall, and slips away!
 	 */
 	private startResidueInspectorWave(): void {
-		if (this.active || this.reducedMotion || this.pendingResidues.length === 0) return;
+		if (this.active || this.reducedMotion) return;
 
 		const spots = this.pendingResidues.splice(0, this.pendingResidues.length);
 		const jobs: HelperJob[] = spots.map((s) => ({
@@ -448,12 +530,18 @@ export class GalleryCaretakers {
 		// Also pick up any wet spots or newly settled drips that appeared during the pause
 		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
 		for (const spot of wetSpots) {
+			const sw = spot.sweepHalfW ?? 28;
+			const sh = spot.sweepHalfH ?? 20;
 			jobs.push({
 				kind: 'mop_water',
 				spotId: spot.id,
 				x: spot.x,
 				y: spot.y,
-				radius: spot.radius,
+				radius: Math.min(78, Math.max(60, spot.radius)),
+				sweepHalfW: sw,
+				sweepHalfH: sh,
+				sweepWaypoints: this.buildMopSweepWaypoints(spot.x, spot.y, sw, sh, spot.peakX, spot.peakY),
+				waypointIndex: 0,
 				holdTime: 0,
 				lastMopX: null,
 				lastMopY: null,
@@ -466,16 +554,59 @@ export class GalleryCaretakers {
 			jobs.push(dj);
 		}
 
+		if (jobs.length === 0) return;
+
 		this.currentWave = 2;
-		this.dispatchWave(jobs, jobs.length >= 4 ? 2 : 1, true);
+		// Always send a single detail-oriented inspector when just polishing the final teardrop bead!
+		const inspectorCount = jobs.length >= 6 ? 2 : 1;
+		this.dispatchWave(jobs, inspectorCount, true);
 	}
 
 	private dispatchWave(rawJobs: HelperJob[], desiredCount: number, forceClothWardrobe: boolean): void {
-		const buckets: HelperJob[][] = Array.from({ length: Math.min(desiredCount, rawJobs.length) }, () => []);
-		// Sort jobs vertically so each helper covers a coherent spatial region
-		const sorted = [...rawJobs].sort((a, b) => this.getJobAnchor(a).y - this.getJobAnchor(b).y);
-		for (let i = 0; i < sorted.length; i++) {
-			buckets[i % buckets.length].push(sorted[i]);
+		// Group every parent stroke together with ALL of its child drips into indivisible WorkUnits
+		// so a helper ALWAYS catches and scrubs a stroke's drips bottom-to-top BEFORE erasing the stroke!
+		const strokeJobs = rawJobs.filter(
+			(j): j is Extract<HelperJob, { kind: 'erase_stroke' }> => j.kind === 'erase_stroke' && !j.isDrip
+		);
+		const dripJobs = rawJobs.filter(
+			(j): j is Extract<HelperJob, { kind: 'erase_stroke' }> => j.kind === 'erase_stroke' && j.isDrip
+		);
+		const otherJobs = rawJobs.filter((j) => j.kind !== 'erase_stroke');
+
+		const coupledDripSet = new Set<HelperJob>();
+		const pigmentUnits: HelperJob[][] = [];
+
+		for (const sj of strokeJobs) {
+			const children = dripJobs.filter((dj) => dj.sourceStrokeId === sj.strokeId && !coupledDripSet.has(dj));
+			for (const c of children) coupledDripSet.add(c);
+			// Catch lowest/longest drip head FIRST (bottom-to-top), then immediately wipe the parent stroke!
+			children.sort((a, b) => this.getJobAnchor(b).y - this.getJobAnchor(a).y);
+			pigmentUnits.push([...children, sj]);
+		}
+
+		// Any unaffiliated drips (e.g. smudges or wet-tip drips) get caught first too
+		for (const dj of dripJobs) {
+			if (!coupledDripSet.has(dj)) {
+				pigmentUnits.push([dj]);
+			}
+		}
+
+		// Sort pigment units spatially by horizontal/vertical position so teammates divide the canvas naturally
+		pigmentUnits.sort((a, b) => this.getJobAnchor(a[0]).x - this.getJobAnchor(b[0]).x);
+		const sortedOther = [...otherJobs].sort((a, b) => this.getJobAnchor(a).x - this.getJobAnchor(b).x);
+
+		const unitCount = pigmentUnits.length + sortedOther.length;
+		const agentCount = Math.max(1, Math.min(desiredCount, unitCount));
+		const buckets: HelperJob[][] = Array.from({ length: agentCount }, () => []);
+
+		// Distribute coupled pigment units across helpers (contiguous spatial bands so helpers don't collide)
+		for (let i = 0; i < pigmentUnits.length; i++) {
+			const bIdx = Math.min(agentCount - 1, Math.floor((i * agentCount) / Math.max(1, pigmentUnits.length)));
+			buckets[bIdx].push(...pigmentUnits[i]);
+		}
+		for (let i = 0; i < sortedOther.length; i++) {
+			const bIdx = Math.min(agentCount - 1, Math.floor((i * agentCount) / Math.max(1, sortedOther.length)));
+			buckets[bIdx].push(sortedOther[i]);
 		}
 
 		this.agents = [];
@@ -487,6 +618,10 @@ export class GalleryCaretakers {
 
 		const mobile = window.innerWidth <= 768;
 		const docW = document.documentElement.clientWidth || window.innerWidth;
+		const pageIsWetOrDripping =
+			Boolean(this.waterEngine?.hasWater()) ||
+			dripJobs.length > 0 ||
+			rawJobs.some((j) => j.kind === 'mop_water');
 
 		for (let i = 0; i < buckets.length; i++) {
 			const jobs = buckets[i];
@@ -496,7 +631,8 @@ export class GalleryCaretakers {
 			const centroidX = anchors.reduce((s, pt) => s + pt.x, 0) / anchors.length;
 			const centroidY = anchors.reduce((s, pt) => s + pt.y, 0) / anchors.length;
 
-			const portal = this.findNearestPortal(centroidX, centroidY);
+			// Never peel a photograph that currently holds active wax strokes or melted drips!
+			const portal = this.findNearestCleanPortal(centroidX, centroidY);
 			const scale = mobile ? 0.88 : 1.0 + (i % 2) * 0.06;
 
 			let homeX: number;
@@ -514,27 +650,32 @@ export class GalleryCaretakers {
 				portal.liftTarget = 1;
 				portal.tiltSide = cornerBias >= 0.5 ? 1 : -1;
 			} else {
+				// Emerge cleanly from the nearest alabaster page margin (spread vertically if multiple helpers!)
 				marginSide = centroidX < docW * 0.5 ? -1 : 1;
-				homeX = marginSide === -1 ? -24 : docW + 24;
-				homeY = Math.max(120, centroidY);
+				homeX = marginSide === -1 ? -22 : docW + 22;
+				homeY = Math.max(135, Math.min(window.scrollY + window.innerHeight - 90, centroidY + (i - 1) * 42));
 			}
 
-			// Order whole jobs by nearest-neighbor (and reverse stroke direction if tail is closer!)
-			const orderedJobs = this.orderJobsNearest(jobs, homeX, homeY);
+			// Preserve coupled drip-first -> parent-stroke ordering, then nearest wet puddles & type!
+			const orderedJobs = this.orderJobsCoupled(jobs, homeX, homeY);
 			const totalDist = this.measureJobsDistance(orderedJobs, homeX, homeY);
 
-			// Snappy, readable pacing (~10-15s total cleanup) while guaranteeing 100% physical tracing
-			const walkSpeed = Math.max(440, Math.min(960, totalDist / 2.2));
-			const scrubSpeed = Math.max(360, Math.min(860, totalDist / 2.55));
+			// Charming, readable physical pace (~260-360 px/s trotting, ~185-240 px/s scrubbing)
+			// so the viewer can actually read their little legs pumping and arms scrubbing!
+			const walkSpeed = Math.max(265, Math.min(360, totalDist / 3.8));
+			const scrubSpeed = Math.max(185, Math.min(240, totalDist / 4.8));
 
 			const baseWardrobe = forceClothWardrobe
 				? WARDROBES[1]
 				: WARDROBES[(i + this.nextAgentId) % WARDROBES.length];
-			const hasWetOrDripJob = orderedJobs.some(
-				(j) => j.kind === 'mop_water' || (j.kind === 'erase_stroke' && j.isDrip)
-			);
+			const hasWetOrDripJob =
+				pageIsWetOrDripping ||
+				orderedJobs.some((j) => j.kind === 'mop_water' || (j.kind === 'erase_stroke' && j.isDrip));
 			const wardrobe: Wardrobe =
 				hasWetOrDripJob || forceClothWardrobe ? { ...baseWardrobe, carryingCloth: true } : baseWardrobe;
+
+			const wantsDoubleTake = this.currentWave === 1 && pageIsWetOrDripping;
+			const wantsAdmire = this.currentWave === 2 && forceClothWardrobe;
 
 			this.agents.push({
 				id: this.nextAgentId++,
@@ -548,10 +689,15 @@ export class GalleryCaretakers {
 				facing: centroidX >= homeX ? 1 : -1,
 				scale,
 				phase: 'peeking',
-				phaseTime: -i * 0.16,
+				phaseTime: -i * 0.14,
+				wantsDoubleTake,
+				doubleTakeDuration: i === 0 ? 0.3 : 0.24 + (i % 2) * 0.04,
+				wantsAdmire,
 				stridePhase: Math.random() * Math.PI * 2,
 				scrubPhase: 0,
 				shoveTimer: 0,
+				wringTimer: 0,
+				wringDuration: 0.18,
 				isScrubbing: false,
 				isMopping: false,
 				isWalking: false,
@@ -566,6 +712,9 @@ export class GalleryCaretakers {
 				stainAlpha: 0,
 				footprintCarry: 0,
 				footprintSide: i % 2 === 0 ? 1 : -1,
+				wetFootprintsRemaining: 0,
+				lastWalkMopX: null,
+				lastWalkMopY: null,
 			});
 		}
 
@@ -586,11 +735,18 @@ export class GalleryCaretakers {
 		}
 		if (!this.active) return;
 		for (const a of this.agents) {
-			if (a.phase === 'working' || a.phase === 'hopping_out' || a.phase === 'peeking') {
+			if (
+				a.phase === 'working' ||
+				a.phase === 'hopping_out' ||
+				a.phase === 'peeking' ||
+				a.phase === 'double_take' ||
+				a.phase === 'admiring'
+			) {
 				a.phase = 'returning';
 				a.phaseTime = 0;
 				a.isScrubbing = false;
 				a.isMopping = false;
+				a.wringTimer = 0;
 				a.jobs = [];
 			}
 		}
@@ -608,6 +764,7 @@ export class GalleryCaretakers {
 		this.typeEngine.straightenAll(true);
 		this.pendingResidues = [];
 		this.footprints = [];
+		this.wringFlecks = [];
 		this.resetAllPortalsImmediate();
 		this.agents = [];
 		this.active = false;
@@ -627,6 +784,7 @@ export class GalleryCaretakers {
 		this.stopLoop();
 		this.agents = [];
 		this.footprints = [];
+		this.wringFlecks = [];
 		this.active = false;
 	}
 
@@ -714,24 +872,33 @@ export class GalleryCaretakers {
 		for (const c of clusters) {
 			if (c.members.length === 1) {
 				const d = c.members[0].drip;
+				const rawPts = d.points.map((pt) => ({ ...pt }));
+				const bottomPt = rawPts[rawPts.length - 1];
+				// Scrub drips BOTTOM-TO-TOP: catch the heavy pooled bottom bead first and wipe upward into the stroke!
+				rawPts.reverse();
 				jobs.push({
 					kind: 'erase_stroke',
 					strokeId: -d.id,
+					sourceStrokeId: d.sourceStrokeId,
 					dripId: d.id,
 					isDrip: true,
+					bottomUp: true,
 					eraseRadius: Math.max(28, d.eraseRadius),
 					pigment: d.pigment,
-					points: d.points.map((pt) => ({ ...pt })),
+					points: rawPts,
 					pointIndex: 0,
 					reachedStart: false,
 					leaveResidue: dripResidueIds.has(d.id),
+					residueDx: bottomPt.dx,
+					residueY: bottomPt.y,
 					lastEraseX: null,
 					lastEraseY: null,
 				});
 				continue;
 			}
 
-			// Build unified top-to-bottom sweeping corridor covering every clustered drip
+			// Build unified BOTTOM-TO-TOP sweeping corridor covering every clustered drip
+			// (catching the lowest drip beads first and wiping smoothly upward into the parent stroke!)
 			const corridorPts: Array<{ dx: number; y: number }> = [];
 			const totalSpanY = Math.max(12, c.maxY - c.minY);
 			const steps = Math.max(2, Math.ceil(totalSpanY / 14));
@@ -761,8 +928,9 @@ export class GalleryCaretakers {
 				return bestDx;
 			};
 
+			// Sweep bottom (maxY) -> top (minY)
 			for (let s = 0; s <= steps; s++) {
-				const y = c.minY + (totalSpanY * s) / steps;
+				const y = c.maxY - (totalSpanY * s) / steps;
 				let loDx = Infinity;
 				let hiDx = -Infinity;
 				for (const m of c.members) {
@@ -786,6 +954,7 @@ export class GalleryCaretakers {
 				const lastPt = m.drip.points[m.drip.points.length - 1];
 				return {
 					id: m.drip.id,
+					minY: m.drip.minY,
 					maxY: m.drip.maxY,
 					endDx: lastPt.dx,
 					endY: lastPt.y,
@@ -795,13 +964,17 @@ export class GalleryCaretakers {
 				};
 			});
 
+			const primarySourceStroke =
+				c.members.find((m) => m.drip.sourceStrokeId !== null)?.drip.sourceStrokeId ?? null;
 			const wideEraseRadius = Math.max(maxMemberRad, Math.ceil(maxHalfSpread + 26));
 			jobs.push({
 				kind: 'erase_stroke',
 				strokeId: -c.members[0].drip.id,
+				sourceStrokeId: primarySourceStroke,
 				dripId: c.members[0].drip.id,
 				clusterDrips: clusterMembers,
 				isDrip: true,
+				bottomUp: true,
 				eraseRadius: wideEraseRadius,
 				pigment: c.members[0].drip.pigment,
 				points: corridorPts,
@@ -816,40 +989,45 @@ export class GalleryCaretakers {
 		return jobs;
 	}
 
-	/** Subtractive/pigment-weighted towel stain absorption as a helper physically scrubs color */
+	/** Vivid, readable pigment absorption on the helper's linen cloth as they scrub color */
 	private absorbClothPigment(a: CaretakerAgent, pigmentHex: string, strength: number): void {
 		const rgb = parseHexRgb(pigmentHex);
-		const amt = Math.max(0.02, Math.min(0.42, strength));
-		if (a.stainAlpha < 0.02) {
+		const amt = Math.max(0.05, Math.min(0.62, strength * 1.45));
+		if (a.stainAlpha < 0.04) {
 			a.stainR = rgb.r;
 			a.stainG = rgb.g;
 			a.stainB = rgb.b;
-			a.stainAlpha = Math.min(0.76, amt * 1.45);
+			a.stainAlpha = Math.min(0.94, 0.42 + amt * 0.95);
 			return;
 		}
-		// Pigment-weighted blend with subtle subtractive darkening when distinct hues combine
-		const wNew = amt / (a.stainAlpha * 0.72 + amt);
+		const wNew = amt / (a.stainAlpha * 0.45 + amt);
 		const wOld = 1 - wNew;
-		const linR = a.stainR * wOld + rgb.r * wNew;
-		const linG = a.stainG * wOld + rgb.g * wNew;
-		const linB = a.stainB * wOld + rgb.b * wNew;
-		const multR = (a.stainR * rgb.r) / 255;
-		const multG = (a.stainG * rgb.g) / 255;
-		const multB = (a.stainB * rgb.b) / 255;
-		a.stainR = Math.max(12, Math.min(252, linR * 0.72 + multR * 0.28));
-		a.stainG = Math.max(12, Math.min(252, linG * 0.72 + multG * 0.28));
-		a.stainB = Math.max(12, Math.min(252, linB * 0.72 + multB * 0.28));
-		a.stainAlpha = Math.min(0.76, a.stainAlpha + amt * 0.55);
+		a.stainR = Math.max(12, Math.min(252, a.stainR * wOld + rgb.r * wNew));
+		a.stainG = Math.max(12, Math.min(252, a.stainG * wOld + rgb.g * wNew));
+		a.stainB = Math.max(12, Math.min(252, a.stainB * wOld + rgb.b * wNew));
+		a.stainAlpha = Math.min(0.95, a.stainAlpha + amt * 0.65);
 	}
 
-	/** Drop ultra-subtle transient damp shoeprints when a helper strides across still-wet paper */
+	/** Drop 2-3 delicate, readable damp tinted footprints when stepping through a wet pool */
 	private maybeDropDampFootprint(a: CaretakerAgent, dx: number, dy: number, step: number): void {
 		if (!this.waterEngine || step <= 0.1) return;
 		const wet = this.waterEngine.sampleWetness(a.x, a.y);
-		if (wet <= 0.24) return;
+		if (wet > 0.22) {
+			// Entering/walking in a wet pool charges up to 3 damp shoeprints
+			if (a.wetFootprintsRemaining < 2) {
+				a.wetFootprintsRemaining = 3;
+			}
+		} else if (a.wetFootprintsRemaining <= 0) {
+			return;
+		}
+
 		a.footprintCarry += step;
-		if (a.footprintCarry < 10.5) return;
+		if (a.footprintCarry < 14.5) return;
 		a.footprintCarry = 0;
+
+		if (wet <= 0.22) {
+			a.wetFootprintsRemaining--;
+		}
 
 		const dist = Math.max(0.001, Math.hypot(dx, dy));
 		const perpX = -dy / dist;
@@ -857,16 +1035,61 @@ export class GalleryCaretakers {
 		const side = a.footprintSide;
 		a.footprintSide = side === 1 ? -1 : 1;
 
-		if (this.footprints.length >= 38) {
+		const hasPigment = a.stainAlpha > 0.16;
+		const fpR = hasPigment ? Math.round(a.stainR * 0.8 + 46 * 0.2) : 64;
+		const fpG = hasPigment ? Math.round(a.stainG * 0.8 + 52 * 0.2) : 58;
+		const fpB = hasPigment ? Math.round(a.stainB * 0.8 + 44 * 0.2) : 48;
+
+		if (this.footprints.length >= 28) {
 			this.footprints.shift();
 		}
 		this.footprints.push({
-			x: a.x + perpX * 2.0 * side,
-			y: a.y + perpY * 2.0 * side,
+			x: a.x + perpX * 2.3 * side,
+			y: a.y + perpY * 2.3 * side,
 			angle: Math.atan2(dy, dx),
-			life: 0.85,
-			maxLife: 0.85,
+			life: 1.4,
+			maxLife: 1.4,
+			r: fpR,
+			g: fpG,
+			b: fpB,
+			tinted: hasPigment,
 		});
+	}
+
+	/** Physically blot away any damp footprints caught beneath a helper's moving cloth */
+	private blotFootprintsNear(pageX: number, pageY: number, radiusPx: number): void {
+		for (let i = this.footprints.length - 1; i >= 0; i--) {
+			const fp = this.footprints[i];
+			if (Math.hypot(fp.x - pageX, fp.y - pageY) <= radiusPx) {
+				this.footprints.splice(i, 1);
+			}
+		}
+	}
+
+	/** Spawn 3-4 tiny transient overlay flecks when a helper gives their cloth a brisk wring/shake */
+	private spawnClothWringFlecks(a: CaretakerAgent): void {
+		const handX = a.x + a.facing * 9 * a.scale;
+		const handY = a.y - 16 * a.scale;
+		const hasStain = a.stainAlpha > 0.14;
+		const r = hasStain ? Math.round(a.stainR) : 210;
+		const g = hasStain ? Math.round(a.stainG) : 206;
+		const b = hasStain ? Math.round(a.stainB) : 196;
+		for (let k = 0; k < 4; k++) {
+			const ang = -Math.PI * 0.7 + (k / 3) * Math.PI * 0.85 + (Math.random() - 0.5) * 0.25;
+			const spd = 28 + Math.random() * 44;
+			this.wringFlecks.push({
+				x: handX + (Math.random() - 0.5) * 4,
+				y: handY + (Math.random() - 0.5) * 3,
+				vx: Math.cos(ang) * spd * a.facing,
+				vy: Math.sin(ang) * spd - 12,
+				r,
+				g,
+				b,
+				size: 1.3 + Math.random() * 1.1,
+				life: 0.22 + Math.random() * 0.12,
+				maxLife: 0.34,
+			});
+		}
 	}
 
 	private resolveStrokePt(pt: { dx: number; y: number }): Vec2 {
@@ -883,66 +1106,63 @@ export class GalleryCaretakers {
 		return { x: job.x, y: job.y };
 	}
 
-	private orderJobsNearest(jobs: HelperJob[], startX: number, startY: number): HelperJob[] {
-		// Prioritize blotting wet zones first so active drips arrest in place before scrubbing trails!
+	/**
+	 * Order a helper's jobs preserving strict drip-before-stroke coupling (ZERO orphaned floating drips!),
+	 * catching lowest active/longest drip heads first, wiping parent strokes right after their drips,
+	 * then blotting remaining wet patches & straightening knocked typography in nearest-neighbor order.
+	 */
+	private orderJobsCoupled(jobs: HelperJob[], startX: number, startY: number): HelperJob[] {
+		const pigmentJobs = jobs.filter((j) => j.kind === 'erase_stroke');
+		const residueJobs = jobs.filter((j) => j.kind === 'scrub_residue');
 		const mopJobs = jobs.filter((j) => j.kind === 'mop_water');
-		const otherJobs = jobs.filter((j) => j.kind !== 'mop_water');
+		const typeJobs = jobs.filter((j) => j.kind === 'straighten');
+
 		const ordered: HelperJob[] = [];
 		let cx = startX;
 		let cy = startY;
+
+		// Preserve coupled order of pigmentJobs (drips are already placed right before their parent stroke!)
+		// Only orient each horizontal parent stroke to start from the end closest to where the helper finished its drips.
+		for (const pj of pigmentJobs) {
+			if (pj.kind === 'erase_stroke' && !pj.isDrip && pj.points.length > 1) {
+				const first = this.resolveStrokePt(pj.points[0]);
+				const last = this.resolveStrokePt(pj.points[pj.points.length - 1]);
+				if (Math.hypot(last.x - cx, last.y - cy) < Math.hypot(first.x - cx, first.y - cy)) {
+					pj.points.reverse();
+				}
+			}
+			ordered.push(pj);
+			if (pj.kind === 'erase_stroke' && pj.points.length > 0) {
+				const endPt = this.resolveStrokePt(pj.points[pj.points.length - 1]);
+				cx = endPt.x;
+				cy = endPt.y;
+			}
+		}
 
 		const appendNearestGroup = (group: HelperJob[]) => {
 			const remaining = [...group];
 			while (remaining.length > 0) {
 				let bestIdx = 0;
 				let bestDist = Infinity;
-				let reverseStroke = false;
-
 				for (let i = 0; i < remaining.length; i++) {
-					const j = remaining[i];
-					if (j.kind === 'erase_stroke' && j.points.length > 1) {
-						const first = this.resolveStrokePt(j.points[0]);
-						const last = this.resolveStrokePt(j.points[j.points.length - 1]);
-						const dStart = Math.hypot(first.x - cx, first.y - cy);
-						const dEnd = Math.hypot(last.x - cx, last.y - cy);
-						const dMin = Math.min(dStart, dEnd);
-						if (dMin < bestDist) {
-							bestDist = dMin;
-							bestIdx = i;
-							// Keep drips tracing top-to-bottom when leaving a bottom pooled-bead residue
-							reverseStroke = !j.isDrip && dEnd < dStart;
-						}
-					} else {
-						const pt = this.getJobAnchor(j);
-						const d = Math.hypot(pt.x - cx, pt.y - cy);
-						if (d < bestDist) {
-							bestDist = d;
-							bestIdx = i;
-							reverseStroke = false;
-						}
+					const pt = this.getJobAnchor(remaining[i]);
+					const d = Math.hypot(pt.x - cx, pt.y - cy);
+					if (d < bestDist) {
+						bestDist = d;
+						bestIdx = i;
 					}
 				}
-
 				const chosen = remaining.splice(bestIdx, 1)[0];
-				if (chosen.kind === 'erase_stroke' && reverseStroke) {
-					chosen.points.reverse();
-				}
 				ordered.push(chosen);
-
-				if (chosen.kind === 'erase_stroke' && chosen.points.length > 0) {
-					const endPt = this.resolveStrokePt(chosen.points[chosen.points.length - 1]);
-					cx = endPt.x;
-					cy = endPt.y;
-				} else {
-					const endPt = this.getJobAnchor(chosen);
-					cx = endPt.x;
-					cy = endPt.y;
-				}
+				const endPt = this.getJobAnchor(chosen);
+				cx = endPt.x;
+				cy = endPt.y;
 			}
 		};
 
+		appendNearestGroup(residueJobs);
 		appendNearestGroup(mopJobs);
-		appendNearestGroup(otherJobs);
+		appendNearestGroup(typeJobs);
 		return ordered;
 	}
 
@@ -958,6 +1178,12 @@ export class GalleryCaretakers {
 					cx = pt.x;
 					cy = pt.y;
 				}
+			} else if (j.kind === 'mop_water') {
+				for (const wp of j.sweepWaypoints) {
+					total += Math.hypot(wp.x - cx, wp.y - cy);
+					cx = wp.x;
+					cy = wp.y;
+				}
 			} else {
 				const pt = this.getJobAnchor(j);
 				total += Math.hypot(pt.x - cx, pt.y - cy);
@@ -968,21 +1194,48 @@ export class GalleryCaretakers {
 		return total + Math.hypot(homeX - cx, homeY - cy) * 0.5;
 	}
 
-	private findNearestPortal(docX: number, docY: number): PrintPortal | null {
+	/**
+	 * Choose the nearest photograph portal that does NOT currently hold active wax strokes,
+	 * melted drips, or pending residue marks (prevents print peel parallax slip under painted marks!).
+	 * If all nearby prints carry marks, returns null so helpers emerge cleanly from alabaster margins.
+	 */
+	private findNearestCleanPortal(docX: number, docY: number): PrintPortal | null {
+		const sx = window.scrollX;
+		const sy = window.scrollY;
+		const stageCx = this.waxEngine.getStageCenterX();
 		let best: PrintPortal | null = null;
 		let bestDist = Infinity;
+
 		for (const p of this.portals) {
 			const r = p.el.getBoundingClientRect();
 			if (r.width <= 0 || r.height <= 0) continue;
-			const px = r.left + r.width * 0.5 + window.scrollX;
-			const py = r.bottom + window.scrollY;
+			const left = r.left + sx;
+			const top = r.top + sy;
+			const right = r.right + sx;
+			const bottom = r.bottom + sy;
+
+			// NEVER peel a print that currently has wax strokes, melted drips, or pending residue sitting on it!
+			if (this.waxEngine.hasMarksInRect(left, top, right, bottom, 16)) continue;
+			if (this.pigmentMelt?.hasDripsInRect(left, top, right, bottom, 16)) continue;
+			let hasResidueOnPrint = false;
+			for (const res of this.pendingResidues) {
+				const rx = stageCx + res.dx;
+				if (rx >= left - 16 && rx <= right + 16 && res.y >= top - 16 && res.y <= bottom + 16) {
+					hasResidueOnPrint = true;
+					break;
+				}
+			}
+			if (hasResidueOnPrint) continue;
+
+			const px = left + r.width * 0.5;
+			const py = bottom;
 			const dist = Math.hypot(docX - px, docY - py);
 			if (dist < bestDist) {
 				bestDist = dist;
 				best = p;
 			}
 		}
-		return best && bestDist < 1150 ? best : null;
+		return best && bestDist < 950 ? best : null;
 	}
 
 	private handleResize = (): void => {
@@ -1028,7 +1281,7 @@ export class GalleryCaretakers {
 		this.stepPortals(dt);
 		const anyAgentAlive = this.stepAgents(dt);
 
-		// Softly evaporate transient damp shoeprints over ~0.85s (strictly on overlay canvas)
+		// Softly evaporate transient damp tinted shoeprints over ~1.4s (strictly on overlay canvas)
 		for (let i = this.footprints.length - 1; i >= 0; i--) {
 			this.footprints[i].life -= dt;
 			if (this.footprints[i].life <= 0) {
@@ -1036,10 +1289,23 @@ export class GalleryCaretakers {
 			}
 		}
 
+		// Step tiny transient cloth-wring flecks (strictly on overlay canvas, zero tile dirt)
+		for (let i = this.wringFlecks.length - 1; i >= 0; i--) {
+			const fl = this.wringFlecks[i];
+			fl.life -= dt;
+			if (fl.life <= 0) {
+				this.wringFlecks.splice(i, 1);
+				continue;
+			}
+			fl.vy += 260 * dt;
+			fl.x += fl.vx * dt;
+			fl.y += fl.vy * dt;
+		}
+
 		this.render();
 
 		const anyPortalLifted = this.portals.some((p) => p.liftCurrent > 0.008 || p.liftTarget > 0);
-		if (!anyAgentAlive && !anyPortalLifted && this.footprints.length === 0) {
+		if (!anyAgentAlive && !anyPortalLifted && this.footprints.length === 0 && this.wringFlecks.length === 0) {
 			this.resetAllPortalsImmediate();
 			this.agents = [];
 			this.active = false;
@@ -1047,10 +1313,11 @@ export class GalleryCaretakers {
 			this.stopLoop();
 			this.canvas.hidden = true;
 			this.waxEngine.pruneOrphanEraserRecords();
+			this.pigmentMelt?.syncMarkedPrintElements();
 			this.callbacks?.onComplete?.();
 
-			// Comedic Wave 2: if Wave 1 left stubborn wax smudges or pooled drip-bottom beads behind,
-			// pause 1.15s in quiet museum silence... then send out a tiny detail-inspector!
+			// Comedic Wave 2: if Wave 1 left the final dried teardrop bead (or any missed wet spot),
+			// pause 1.15s in quiet museum silence... then send out a single detail-oriented inspector!
 			const moreWater = (this.waterEngine?.getWetSpots().length ?? 0) > 0;
 			const moreStrokes = this.waxEngine.getStrokePaths().length > 0;
 			const moreDrips = (this.pigmentMelt?.getUncleanedCount() ?? 0) > 0;
@@ -1066,20 +1333,24 @@ export class GalleryCaretakers {
 						this.startResidueInspectorWave();
 					}
 				}, 1150);
-			} else if ((moreStrokes || moreDrips || moreWater) && this.followupWaveCount < 1) {
-				// At most 1 follow-up cleanup wave if visitor added new marks mid-Wave 2 (never loop endlessly!)
+			} else if ((moreStrokes || moreDrips || moreWater) && this.followupWaveCount < 2) {
+				// Clean follow-up pass if any wet patch or new mark remains after Wave 2
 				this.followupWaveCount++;
 				this.residueTimer = window.setTimeout(() => {
 					this.residueTimer = null;
 					if (!document.body.classList.contains('is-modal-open')) {
 						this.startCleanup(true);
 					}
-				}, 1250);
+				}, 1150);
 			} else {
 				// 100% physically scrubbed clean: prune empty wax tiles & put melt engine cleanly to 0% CPU sleep
 				this.followupWaveCount = 0;
 				this.waxEngine.pruneEmptyTiles();
 				this.pigmentMelt?.sleepIfClean();
+			}
+			// Always prune empty wax tiles whenever no strokes, drips, or residues remain
+			if (!moreStrokes && !moreDrips && this.pendingResidues.length === 0) {
+				this.waxEngine.pruneEmptyTiles();
 			}
 			return;
 		}
@@ -1155,15 +1426,46 @@ export class GalleryCaretakers {
 				a.isWalking = false;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				const dur = a.portal ? 0.28 : 0.2;
+				const dur = a.portal ? 0.22 : 0.18;
 				const p = Math.min(1, a.phaseTime / dur);
-				a.emerge = p * 0.5;
+				a.emerge = p * 0.52;
 				if (a.portal) {
 					a.x = a.homeX;
 					a.y = a.homeY - 6 + p * 14;
 				} else {
-					const inset = a.marginSide === -1 ? 18 : -18;
+					const inset = a.marginSide === -1 ? 26 : -26;
 					a.x = a.homeX + inset * p;
+					a.y = a.homeY;
+				}
+				if (p >= 1) {
+					if (a.wantsDoubleTake) {
+						a.phase = 'double_take';
+						a.phaseTime = 0;
+					} else {
+						a.phase = 'hopping_out';
+						a.phaseTime = 0;
+					}
+				}
+				continue;
+			}
+
+			// Pixar Double-Take Anticipation Beat (~0.30s): freeze ~8 frames with alarmed head-tilt & subtle
+			// step-back recoil as they take in the drenched dripping mess, then lean forward eagerly!
+			if (a.phase === 'double_take') {
+				a.isWalking = false;
+				a.isScrubbing = false;
+				a.isMopping = false;
+				a.emerge = 0.62;
+				const dur = a.doubleTakeDuration;
+				const p = Math.min(1, a.phaseTime / dur);
+				// Subtle 3.5px recoil step back during peak alarm, then lean forward into the trot!
+				const recoil = p < 0.72 ? Math.sin((p / 0.72) * Math.PI) * -3.6 * a.facing : (p - 0.72) * 14 * a.facing;
+				if (a.portal) {
+					a.x = a.homeX + recoil;
+					a.y = a.homeY + 8;
+				} else {
+					const inset = a.marginSide === -1 ? 26 : -26;
+					a.x = a.homeX + inset + recoil;
 					a.y = a.homeY;
 				}
 				if (p >= 1) {
@@ -1177,16 +1479,16 @@ export class GalleryCaretakers {
 				a.isWalking = true;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				const dur = 0.24;
+				const dur = 0.22;
 				const p = Math.min(1, a.phaseTime / dur);
-				a.emerge = 0.5 + p * 0.5;
+				a.emerge = 0.52 + p * 0.48;
 				if (a.portal) {
 					a.y = a.homeY + 8 + p * 24 - Math.sin(p * Math.PI) * 6;
 				} else {
-					const inset = a.marginSide === -1 ? 44 : -44;
-					a.x = a.homeX + inset * (0.4 + p * 0.6);
+					const inset = a.marginSide === -1 ? 52 : -52;
+					a.x = a.homeX + inset * (0.5 + p * 0.5);
 				}
-				a.stridePhase += dt * 16;
+				a.stridePhase += dt * 15.5;
 				if (p >= 1) {
 					a.emerge = 1;
 					a.phase = 'working';
@@ -1196,25 +1498,88 @@ export class GalleryCaretakers {
 			}
 
 			if (a.phase === 'working') {
-				const job = a.jobs[a.jobIndex];
-				if (!job) {
-					a.phase = 'returning';
-					a.phaseTime = 0;
+				// 3-frame cloth-wring / shake flourish between major runs!
+				if (a.wringTimer > 0) {
+					a.isWalking = false;
 					a.isScrubbing = false;
 					a.isMopping = false;
-					a.isWalking = true;
+					a.wringTimer = Math.max(0, a.wringTimer - dt);
+					continue;
+				}
+
+				const job = a.jobs[a.jobIndex];
+				if (!job) {
+					// Before trotting home, glance around for any remaining un-dried wet patch or clinging droplet
+					// so helpers physically finish drying 100% of the sheet cleanly in Wave 1!
+					if (
+						a.wardrobe.carryingCloth &&
+						this.waterEngine?.hasWater() &&
+						!this.waterEngine.isPouring() &&
+						a.jobs.length < 28
+					) {
+						const claimed: Vec2[] = [];
+						for (const other of this.agents) {
+							if (other === a || other.phase !== 'working') continue;
+							const oj = other.jobs[other.jobIndex];
+							if (oj && oj.kind === 'mop_water') {
+								claimed.push({ x: oj.x, y: oj.y });
+							}
+						}
+						const extraSpot = this.waterEngine.findNearestRemainingWetPatch(a.x, a.y, claimed);
+						if (extraSpot) {
+							const sw = extraSpot.sweepHalfW ?? 20;
+							const sh = extraSpot.sweepHalfH ?? 18;
+							a.jobs.push({
+								kind: 'mop_water',
+								spotId: extraSpot.id,
+								x: extraSpot.x,
+								y: extraSpot.y,
+								radius: Math.min(78, Math.max(64, extraSpot.radius)),
+								sweepHalfW: sw,
+								sweepHalfH: sh,
+								sweepWaypoints: this.buildMopSweepWaypoints(
+									extraSpot.x,
+									extraSpot.y,
+									sw,
+									sh,
+									extraSpot.peakX,
+									extraSpot.peakY
+								),
+								waypointIndex: 0,
+								holdTime: 0,
+								lastMopX: a.lastWalkMopX,
+								lastMopY: a.lastWalkMopY,
+							});
+							continue;
+						}
+					}
+
+					if (a.wantsAdmire) {
+						a.phase = 'admiring';
+						a.phaseTime = 0;
+						a.isScrubbing = false;
+						a.isMopping = false;
+						a.isWalking = false;
+					} else {
+						a.phase = 'returning';
+						a.phaseTime = 0;
+						a.isScrubbing = false;
+						a.isMopping = false;
+						a.isWalking = true;
+					}
 					continue;
 				}
 
 				if (job.kind === 'erase_stroke') {
 					a.isMopping = false;
-					let rawPt = job.points[job.pointIndex];
 
-					// If a drip (or any member of a swept cluster) crept slightly further before arrival, follow its live extension!
-					if (!rawPt && job.isDrip && this.pigmentMelt) {
+					// For bottom-up drip catching: BEFORE arrival, track the live falling bottom head
+					// of BOTH single drips AND clustered drips so the helper ALWAYS intercepts the lowest bead!
+					if (!job.reachedStart && job.isDrip && job.bottomUp && this.pigmentMelt) {
 						if (job.clusterDrips && job.clusterDrips.length > 0) {
-							let maxLiveY = -Infinity;
-							let tailDx = job.points[job.points.length - 1]?.dx ?? 0;
+							let lowestLiveY = job.points[0]?.y ?? -Infinity;
+							let lowestDx = job.points[0]?.dx ?? 0;
+							let extended = false;
 							for (const member of job.clusterDrips) {
 								if (member.removed) continue;
 								const livePts = this.pigmentMelt.getDripPoints(member.id);
@@ -1224,33 +1589,47 @@ export class GalleryCaretakers {
 										member.maxY = tip.y;
 										member.endDx = tip.dx;
 										member.endY = tip.y;
-										if (tip.y > maxLiveY) {
-											maxLiveY = tip.y;
-											tailDx = tip.dx;
-										}
+									}
+									if (tip.y > lowestLiveY + 4) {
+										lowestLiveY = tip.y;
+										lowestDx = tip.dx;
+										extended = true;
 									}
 								}
 							}
-							const lastJobY = job.points[job.points.length - 1]?.y ?? -Infinity;
-							if (maxLiveY > lastJobY + 6) {
-								job.points.push({ dx: tailDx, y: maxLiveY });
-								rawPt = job.points[job.pointIndex];
+							if (extended) {
+								const curStart = job.points[0];
+								const span = lowestLiveY - curStart.y;
+								const extraSteps = Math.max(1, Math.ceil(span / 16));
+								const prepended: Array<{ dx: number; y: number }> = [];
+								for (let s = 0; s < extraSteps; s++) {
+									const t = s / extraSteps;
+									prepended.push({
+										dx: lowestDx + (curStart.dx - lowestDx) * t,
+										y: lowestLiveY + (curStart.y - lowestLiveY) * t,
+									});
+								}
+								job.points.unshift(...prepended);
 							}
 						} else if (job.dripId !== undefined) {
 							const livePts = this.pigmentMelt.getDripPoints(job.dripId);
-							if (livePts && livePts.length > job.points.length) {
-								for (let k = job.points.length; k < livePts.length; k++) {
-									job.points.push({ ...livePts[k] });
+							if (livePts && livePts.length > 0) {
+								const liveBottom = livePts[livePts.length - 1];
+								const curStart = job.points[0];
+								if (curStart && liveBottom.y > curStart.y + 4) {
+									job.points = [...livePts].reverse();
+									job.residueDx = liveBottom.dx;
+									job.residueY = liveBottom.y;
 								}
-								rawPt = job.points[job.pointIndex];
 							}
 						}
 					}
 
+					const rawPt = job.points[job.pointIndex];
+
 					if (!rawPt) {
 						const cxStage = this.waxEngine.getStageCenterX();
 						if (job.clusterDrips && job.clusterDrips.length > 0) {
-							// Finish any remaining clustered drips right as the sweep completes
 							for (const member of job.clusterDrips) {
 								if (member.removed) continue;
 								member.removed = true;
@@ -1261,13 +1640,12 @@ export class GalleryCaretakers {
 								this.pigmentMelt?.removeDripRecord(member.id);
 							}
 						} else {
-							// Stroke or single drip 100% physically traced & erased — stamp 1 tiny stubborn smudge
-							// or pooled drip-bottom bead AFTER finishing so Wave 2 can spot and polish it!
+							// Stamp 1 crisp dried teardrop bead at the bottom of the designated hero run
+							// so the Wave 2 detail-inspector can spot and polish it!
 							if (job.leaveResidue && job.points.length > 0) {
 								if (job.isDrip) {
-									const endPt = job.points[job.points.length - 1];
-									const rDx = endPt.dx;
-									const rY = endPt.y;
+									const rDx = job.residueDx ?? job.points[0].dx;
+									const rY = job.residueY ?? job.points[0].y;
 									this.waxEngine.stampPooledBeadResidue(cxStage + rDx, rY, job.pigment);
 									this.pendingResidues.push({ dx: rDx, y: rY, pigment: job.pigment });
 								} else {
@@ -1285,20 +1663,28 @@ export class GalleryCaretakers {
 								this.waxEngine.removeStrokeRecord(job.strokeId);
 							}
 						}
+
+						this.pigmentMelt?.syncMarkedPrintElements();
 						a.jobIndex++;
+
+						// Quick 3-frame cloth-wring / shake flourish between major pigment runs!
+						const nextJob = a.jobs[a.jobIndex];
+						if (a.wardrobe.carryingCloth && job.points.length >= 3 && nextJob) {
+							a.wringDuration = 0.18;
+							a.wringTimer = 0.18;
+							this.spawnClothWringFlecks(a);
+						}
 						continue;
 					}
 
 					const pt = this.resolveStrokePt(rawPt);
 					const scrubRad = job.eraseRadius;
 
-					// Update facing BEFORE computing desiredFootX with hysteresis (> 16px) so helper
-					// never oscillates left-right when standing directly above/below a vertical drip!
+					// Update facing with hysteresis (> 16px) so helper never jitters on vertical drips
 					if (Math.abs(pt.x - a.x) > 16) {
 						a.facing = pt.x >= a.x ? 1 : -1;
 					}
 
-					// Stand slightly below/beside the stroke point so the tiny scrubbing hand lands RIGHT ON the wax!
 					const desiredFootX = pt.x - a.facing * 9;
 					const desiredFootY = pt.y + 13;
 					const dx = desiredFootX - a.x;
@@ -1312,8 +1698,21 @@ export class GalleryCaretakers {
 							a.y += (dy / dist) * step;
 							a.isWalking = true;
 							a.isScrubbing = false;
-							a.stridePhase += dt * 16.5;
+							a.stridePhase += dt * 15.5;
 							this.maybeDropDampFootprint(a, dx, dy, step);
+							// While trotting across drenched paper with linen cloth out front, blot a realistic ~60px wake!
+							if (a.wardrobe.carryingCloth && this.waterEngine?.hasWater()) {
+								const hx = a.x + a.facing * 9;
+								const hy = a.y - 10;
+								if (a.lastWalkMopX !== null && a.lastWalkMopY !== null) {
+									this.waterEngine.mopSegment(a.lastWalkMopX, a.lastWalkMopY, hx, hy, 60);
+								} else {
+									this.waterEngine.mopAt(hx, hy, 60);
+								}
+								this.blotFootprintsNear(hx, hy, 48);
+								a.lastWalkMopX = hx;
+								a.lastWalkMopY = hy;
+							}
 						} else {
 							if (dist > 0.5) {
 								a.x += (dx / dist) * step;
@@ -1322,23 +1721,29 @@ export class GalleryCaretakers {
 							job.reachedStart = true;
 							job.lastEraseX = pt.x;
 							job.lastEraseY = pt.y;
+							a.lastWalkMopX = pt.x;
+							a.lastWalkMopY = pt.y;
 							this.waxEngine.eraseBrushAt(pt.x, pt.y, scrubRad, true);
 							this.pigmentMelt?.absorbAt(pt.x, pt.y, scrubRad);
-							this.absorbClothPigment(a, job.pigment, 0.14);
+							if (this.waterEngine?.hasWater()) {
+								this.waterEngine.mopAt(pt.x, pt.y, 64);
+								this.blotFootprintsNear(pt.x, pt.y, 50);
+							}
+							this.absorbClothPigment(a, job.pigment, 0.24);
 							this.callbacks?.onScrubTick?.();
 							job.pointIndex = Math.min(job.points.length, 1);
 						}
 					} else {
-						// Continuously trace along EVERY segment of the stroke/drip — erasing right under their hand!
+						// Continuously trace & scrub along the drip (bottom-to-top) or stroke right under their hand!
 						a.isScrubbing = true;
-						a.scrubPhase += dt * 30;
+						a.scrubPhase += dt * 28;
 
 						const step = Math.min(dist, a.scrubSpeed * dt);
 						if (dist > 0.5) {
 							a.x += (dx / dist) * step;
 							a.y += (dy / dist) * step;
 							a.isWalking = dist > 4;
-							a.stridePhase += dt * 16;
+							a.stridePhase += dt * 15;
 							if (a.isWalking) this.maybeDropDampFootprint(a, dx, dy, step);
 						}
 
@@ -1349,19 +1754,26 @@ export class GalleryCaretakers {
 						this.waxEngine.eraseSegment(lx, ly, handX, handY, scrubRad);
 						this.waxEngine.eraseBrushAt(handX, handY, scrubRad, true);
 						this.pigmentMelt?.absorbAt(handX, handY, scrubRad);
-						this.absorbClothPigment(a, job.pigment, dt * 0.55);
+						if (this.waterEngine?.hasWater()) {
+							this.waterEngine.mopSegment(lx, ly, handX, handY, 64);
+							this.blotFootprintsNear(handX, handY, 50);
+						}
+						this.absorbClothPigment(a, job.pigment, dt * 0.95);
 						job.lastEraseX = handX;
 						job.lastEraseY = handY;
+						a.lastWalkMopX = handX;
+						a.lastWalkMopY = handY;
 						this.callbacks?.onScrubTick?.();
 
-						// Remove individual clustered drip records ONLY as the helper's wide towel physically sweeps past them!
+						// Remove individual clustered drip records ONLY as the bottom-to-top sweep finishes them!
 						if (job.clusterDrips) {
 							const cxStage = this.waxEngine.getStageCenterX();
 							for (const member of job.clusterDrips) {
 								if (member.removed) continue;
-								if (handY >= member.maxY + 8) {
+								const passed = job.bottomUp ? handY <= member.minY - 6 : handY >= member.maxY + 8;
+								if (passed) {
 									member.removed = true;
-									this.absorbClothPigment(a, member.pigment, 0.16);
+									this.absorbClothPigment(a, member.pigment, 0.24);
 									if (member.leaveResidue) {
 										this.waxEngine.stampPooledBeadResidue(cxStage + member.endDx, member.endY, member.pigment);
 										this.pendingResidues.push({ dx: member.endDx, y: member.endY, pigment: member.pigment });
@@ -1401,20 +1813,20 @@ export class GalleryCaretakers {
 						a.y += (dy / dist) * step;
 						a.isWalking = true;
 						a.isScrubbing = false;
-						a.stridePhase += dt * 16.5;
+						a.stridePhase += dt * 15.5;
 						this.maybeDropDampFootprint(a, dx, dy, step);
 					} else {
-						// Vigorous thorough circular cloth polish right on the stubborn residue smear!
+						// Two firm circular cloth polish passes right on the final dried teardrop bead!
 						a.isWalking = false;
 						a.isScrubbing = true;
-						a.scrubPhase += dt * 36;
+						a.scrubPhase += dt * 30;
 						job.holdTime += dt;
-						const sx = spotX + Math.cos(a.scrubPhase) * 5;
-						const sy = job.y + Math.sin(a.scrubPhase * 1.3) * 4;
+						const sx = spotX + Math.cos(a.scrubPhase) * 5.5;
+						const sy = job.y + Math.sin(a.scrubPhase) * 4.5;
 						this.waxEngine.eraseBrushAt(sx, sy, 30, true);
-						this.absorbClothPigment(a, job.pigment, dt * 0.9);
+						this.absorbClothPigment(a, job.pigment, dt * 1.15);
 						this.callbacks?.onScrubTick?.();
-						if (job.holdTime >= 0.22) {
+						if (job.holdTime >= 0.42) {
 							this.waxEngine.eraseBrushAt(spotX, job.y, 34, true);
 							a.jobIndex++;
 						}
@@ -1424,52 +1836,71 @@ export class GalleryCaretakers {
 
 				if (job.kind === 'mop_water') {
 					a.isScrubbing = false;
-					if (job.holdTime === 0 && Math.abs(job.x - a.x) > 18) {
-						a.facing = job.x >= a.x ? 1 : -1;
+
+					// Skip this wet spot immediately if an earlier physical pass already dried it completely!
+					if (
+						job.waypointIndex === 0 &&
+						job.holdTime === 0 &&
+						this.waterEngine &&
+						!this.waterEngine.isZoneStillWet(job.x, job.y, Math.max(66, job.sweepHalfW + 32))
+					) {
+						this.waterEngine.removeWetSpot(job.spotId);
+						a.jobIndex++;
+						continue;
 					}
-					const desiredFootX = job.x - a.facing * 10;
-					const desiredFootY = job.y + 14;
+
+					const wp = job.sweepWaypoints[job.waypointIndex];
+					if (!wp) {
+						this.waterEngine?.removeWetSpot(job.spotId);
+						a.jobIndex++;
+						continue;
+					}
+
+					if (Math.abs(wp.x - a.x) > 16) {
+						a.facing = wp.x >= a.x ? 1 : -1;
+					}
+					const desiredFootX = wp.x - a.facing * 10;
+					const desiredFootY = wp.y + 13;
 					const dx = desiredFootX - a.x;
 					const dy = desiredFootY - a.y;
 					const dist = Math.hypot(dx, dy);
 
-					// Blot gently as they stride across wet paper AND vigorously once on target!
-					const handX = a.x + a.facing * 10;
-					const handY = a.y - 11;
+					// Physical cloth drying radius strictly matched to character's linen cloth (~64-78px, ZERO 700px nuke!)
+					const clothRad = Math.min(78, Math.max(64, job.radius));
+					const speed = job.waypointIndex === 0 ? a.walkSpeed : a.scrubSpeed * 1.18;
+					const step = Math.min(dist, speed * dt);
 
-					const step = Math.min(dist, a.walkSpeed * dt);
-					if (dist - step > 18 && job.holdTime === 0) {
+					if (dist > 0.5) {
 						a.x += (dx / dist) * step;
 						a.y += (dy / dist) * step;
-						a.isWalking = true;
-						a.isMopping = true;
-						a.stridePhase += dt * 17;
-						a.scrubPhase += dt * 22;
-						this.maybeDropDampFootprint(a, dx, dy, step);
-						// Dry a continuous path behind their towel while trotting across soggy paper
-						if (job.lastMopX !== null && job.lastMopY !== null) {
-							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, handX, handY, Math.max(92, job.radius * 0.95));
-						}
-						job.lastMopX = handX;
-						job.lastMopY = handY;
-					} else {
-						// Broad brisk blotting sweep to dry and flatten the wrinkled paper zone!
-						a.isWalking = false;
-						a.isMopping = true;
-						a.scrubPhase += dt * 32;
-						job.holdTime += dt;
-						const mx = job.x + Math.cos(a.scrubPhase) * Math.min(28, job.radius * 0.35);
-						const my = job.y + Math.sin(a.scrubPhase * 1.35) * Math.min(22, job.radius * 0.28);
-						if (job.lastMopX !== null && job.lastMopY !== null) {
-							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, mx, my, Math.max(110, job.radius * 1.18));
-						}
-						this.waterEngine?.mopAt(mx, my, Math.max(120, job.radius * 1.28));
-						job.lastMopX = mx;
-						job.lastMopY = my;
-						this.callbacks?.onMopTick?.();
-						if (job.holdTime >= 0.18) {
-							// Final broad blotting press so edges of this cell dry & un-wrinkle cleanly
-							this.waterEngine?.mopAt(job.x, job.y, Math.max(155, job.radius * 1.65));
+					}
+					a.isWalking = dist > 4;
+					a.isMopping = true;
+					a.stridePhase += dt * 15.5;
+					a.scrubPhase += dt * 26;
+					if (a.isWalking) this.maybeDropDampFootprint(a, dx, dy, step);
+
+					const handX = a.x + a.facing * 10 + Math.cos(a.scrubPhase) * 4.5;
+					const handY = a.y - 10 + Math.sin(a.scrubPhase * 1.3) * 3.2;
+
+					if (job.lastMopX !== null && job.lastMopY !== null) {
+						this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, handX, handY, clothRad);
+					} else if (a.lastWalkMopX !== null && a.lastWalkMopY !== null) {
+						this.waterEngine?.mopSegment(a.lastWalkMopX, a.lastWalkMopY, handX, handY, 62);
+					}
+					this.waterEngine?.mopAt(handX, handY, clothRad);
+					this.blotFootprintsNear(handX, handY, 54);
+					job.lastMopX = handX;
+					job.lastMopY = handY;
+					a.lastWalkMopX = handX;
+					a.lastWalkMopY = handY;
+					this.callbacks?.onMopTick?.();
+
+					if (dist - step <= 14) {
+						this.waterEngine?.mopAt(wp.x, wp.y, clothRad);
+						this.blotFootprintsNear(wp.x, wp.y, 54);
+						job.waypointIndex++;
+						if (job.waypointIndex >= job.sweepWaypoints.length) {
 							this.waterEngine?.removeWetSpot(job.spotId);
 							a.jobIndex++;
 						}
@@ -1489,12 +1920,12 @@ export class GalleryCaretakers {
 					const wdy = targetY - a.y;
 					const wDist = Math.hypot(wdx, wdy);
 
-					const step = Math.min(wDist, Math.max(380, a.walkSpeed * 1.15) * dt);
+					const step = Math.min(wDist, Math.max(240, a.walkSpeed * 1.05) * dt);
 					if (wDist - step > 14 && a.shoveTimer === 0) {
 						a.isWalking = true;
 						a.x += (wdx / wDist) * step;
 						a.y += (wdy / wDist) * step;
-						a.stridePhase += dt * 16.5;
+						a.stridePhase += dt * 15.5;
 					} else {
 						a.isWalking = false;
 						if (a.shoveTimer === 0) {
@@ -1506,6 +1937,19 @@ export class GalleryCaretakers {
 							a.jobIndex++;
 						}
 					}
+				}
+				continue;
+			}
+
+			// Wave 2 Comedic Payoff: tiny proud pause to admire the spotless museum wall before slipping away!
+			if (a.phase === 'admiring') {
+				a.isWalking = false;
+				a.isScrubbing = false;
+				a.isMopping = false;
+				if (a.phaseTime >= 0.38) {
+					a.phase = 'returning';
+					a.phaseTime = 0;
+					a.isWalking = true;
 				}
 				continue;
 			}
@@ -1525,10 +1969,10 @@ export class GalleryCaretakers {
 				if (Math.abs(dx) > 3) a.facing = dx >= 0 ? 1 : -1;
 
 				if (dist > 12) {
-					const step = Math.min(dist, Math.max(460, a.walkSpeed * 1.22) * dt);
+					const step = Math.min(dist, Math.min(350, Math.max(245, a.walkSpeed * 1.05)) * dt);
 					a.x += (dx / dist) * step;
 					a.y += (dy / dist) * step;
-					a.stridePhase += dt * 17.5;
+					a.stridePhase += dt * 16;
 					this.maybeDropDampFootprint(a, dx, dy, step);
 				} else {
 					a.phase = 'tucking';
@@ -1573,24 +2017,36 @@ export class GalleryCaretakers {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
 
-		// Transient evaporating damp footprints strictly on the caretaker overlay (zero permanent canvas dirt)
+		// Readable transient damp tinted footprints strictly on the caretaker overlay (fade over ~1.4s)
 		for (const fp of this.footprints) {
 			const fx = fp.x - sx;
 			const fy = fp.y - sy;
 			if (fx < -16 || fx > this.viewW + 16 || fy < -16 || fy > this.viewH + 16) continue;
 			const t = Math.max(0, fp.life / fp.maxLife);
-			const alpha = t * t * 0.17;
+			const alpha = t * t * (fp.tinted ? 0.36 : 0.26);
 			ctx.save();
 			ctx.translate(fx, fy);
 			ctx.rotate(fp.angle);
-			ctx.fillStyle = `rgba(52, 46, 38, ${alpha.toFixed(3)})`;
+			ctx.fillStyle = `rgba(${fp.r}, ${fp.g}, ${fp.b}, ${alpha.toFixed(3)})`;
 			ctx.beginPath();
-			ctx.ellipse(0.6, 0, 2.2, 1.05, 0, 0, Math.PI * 2);
+			ctx.ellipse(0.9, 0, 2.7, 1.35, 0, 0, Math.PI * 2);
 			ctx.fill();
 			ctx.beginPath();
-			ctx.ellipse(-1.4, 0, 1.15, 0.85, 0, 0, Math.PI * 2);
+			ctx.ellipse(-1.8, 0, 1.45, 1.05, 0, 0, Math.PI * 2);
 			ctx.fill();
 			ctx.restore();
+		}
+
+		// Transient cloth-wring flecks (strictly on overlay canvas)
+		for (const fl of this.wringFlecks) {
+			const fx = fl.x - sx;
+			const fy = fl.y - sy;
+			if (fx < -16 || fx > this.viewW + 16 || fy < -16 || fy > this.viewH + 16) continue;
+			const alpha = Math.max(0, fl.life / fl.maxLife) * 0.72;
+			ctx.fillStyle = `rgba(${fl.r}, ${fl.g}, ${fl.b}, ${alpha.toFixed(3)})`;
+			ctx.beginPath();
+			ctx.arc(fx, fy, fl.size, 0, Math.PI * 2);
+			ctx.fill();
 		}
 
 		const visible = this.agents
@@ -1603,7 +2059,13 @@ export class GalleryCaretakers {
 			if (cx < -64 || cx > this.viewW + 64 || cy < -64 || cy > this.viewH + 64) continue;
 
 			ctx.save();
-			if (a.portal && (a.phase === 'peeking' || a.phase === 'hopping_out' || a.phase === 'tucking')) {
+			if (
+				a.portal &&
+				(a.phase === 'peeking' ||
+					a.phase === 'double_take' ||
+					a.phase === 'hopping_out' ||
+					a.phase === 'tucking')
+			) {
 				const rect = a.portal.el.getBoundingClientRect();
 				const clipTop = rect.bottom - 4;
 				ctx.beginPath();
@@ -1626,13 +2088,23 @@ export class GalleryCaretakers {
 		const walkBob = a.isWalking ? Math.abs(stride) * 1.45 : 0;
 		const shove = a.shoveTimer > 0 ? Math.sin((a.shoveTimer / 0.24) * Math.PI) : 0;
 		const working = a.isScrubbing || a.isMopping;
+		const isDoubleTake = a.phase === 'double_take';
+		const isAdmiring = a.phase === 'admiring';
+		const isWringing = a.wringTimer > 0;
 
-		const torsoAngle =
-			(working ? 0.24 : a.isWalking ? 0.11 : 0.04) * f +
-			shove * 0.22 * f +
-			crouch * 0.06 * f;
+		const dtProg = isDoubleTake ? Math.min(1, a.phaseTime / Math.max(0.05, a.doubleTakeDuration)) : 0;
+		const dtAlarm = isDoubleTake ? (dtProg < 0.72 ? Math.sin((dtProg / 0.72) * Math.PI) : 0) : 0;
+		const dtLaunch = isDoubleTake && dtProg >= 0.72 ? (dtProg - 0.72) / 0.28 : 0;
 
-		const hipY = -15.5 + crouch * 0.65 - walkBob;
+		const torsoAngle = isDoubleTake
+			? (-0.17 * dtAlarm + 0.26 * dtLaunch) * f
+			: isAdmiring
+				? -0.05 * f
+				: isWringing
+					? 0.08 * f
+					: (working ? 0.24 : a.isWalking ? 0.14 : 0.04) * f + shove * 0.22 * f + crouch * 0.06 * f;
+
+		const hipY = -15.5 + crouch * 0.65 - walkBob + dtAlarm * 1.2;
 		const hip: Vec2 = { x: 0, y: hipY };
 
 		const torsoLen = 12.2 - crouch * 0.22;
@@ -1641,7 +2113,13 @@ export class GalleryCaretakers {
 			y: hip.y - Math.cos(torsoAngle) * torsoLen,
 		};
 
-		const headTilt = working ? 0.22 * f : shove * 0.1 * f;
+		const headTilt = isDoubleTake
+			? (-0.36 * dtAlarm + 0.18 * dtLaunch) * f
+			: isAdmiring
+				? Math.sin((a.phaseTime / 0.38) * Math.PI * 2) * 0.22 * f
+				: working
+					? 0.22 * f
+					: shove * 0.1 * f;
 		const head: Vec2 = {
 			x: shoulder.x + Math.sin(torsoAngle + headTilt * 0.5) * 4.8,
 			y: shoulder.y - Math.cos(torsoAngle + headTilt * 0.5) * 4.8,
@@ -1649,7 +2127,7 @@ export class GalleryCaretakers {
 
 		const solveLeg = (phaseSign: number): { knee: Vec2; foot: Vec2; grounded: number } => {
 			if (!a.isWalking) {
-				const stanceSpread = working || shove > 0 ? 3.2 : 1.8;
+				const stanceSpread = working || shove > 0 || isDoubleTake ? 3.2 : 1.8;
 				const footX = phaseSign * stanceSpread * f;
 				const kneeX = hip.x + footX * 0.55 + f * (crouch * 0.5 + 0.8);
 				const kneeY = hip.y + (0 - hip.y) * 0.48 + crouch * 0.25;
@@ -1690,7 +2168,34 @@ export class GalleryCaretakers {
 		let backElbow: Vec2;
 		let backHand: Vec2;
 
-		if (shove > 0) {
+		if (isDoubleTake) {
+			// Alarmed hands-up recoil, then eager cloth-out-front launch!
+			const raise = dtAlarm * 4.2;
+			frontHand = {
+				x: shoulder.x + f * (7.2 + dtLaunch * 3.8),
+				y: shoulder.y + 3.2 - raise,
+			};
+			frontElbow = {
+				x: (shoulder.x + frontHand.x) * 0.5 - f * 1.1,
+				y: (shoulder.y + frontHand.y) * 0.5 + 2.2,
+			};
+			backElbow = { x: shoulder.x - f * 2.4, y: shoulder.y + 3.2 - raise * 0.4 };
+			backHand = { x: shoulder.x - f * 3.8, y: shoulder.y + 6.4 - raise * 0.7 };
+		} else if (isWringing) {
+			// Snappy 3-frame cloth-wring / shake flourish with both hands together in front!
+			const wp = 1 - a.wringTimer / Math.max(0.05, a.wringDuration);
+			const snap = Math.sin(wp * Math.PI * 4) * 2.8;
+			frontHand = { x: shoulder.x + f * (8.4 + snap * 0.45), y: shoulder.y + 4.4 + snap };
+			frontElbow = { x: shoulder.x + f * 3.6, y: shoulder.y + 4.6 + snap * 0.3 };
+			backHand = { x: shoulder.x + f * (6.2 - snap * 0.35), y: shoulder.y + 5.2 - snap * 0.7 };
+			backElbow = { x: shoulder.x + f * 2.2, y: shoulder.y + 5.6 };
+		} else if (isAdmiring) {
+			// Proud relaxed stance admiring the spotless wall
+			frontElbow = { x: shoulder.x + f * 2.8, y: shoulder.y + 5.0 };
+			frontHand = { x: shoulder.x + f * 4.8, y: shoulder.y + 8.8 };
+			backElbow = { x: shoulder.x - f * 2.2, y: shoulder.y + 5.2 };
+			backHand = { x: shoulder.x - f * 3.0, y: shoulder.y + 9.2 };
+		} else if (shove > 0) {
 			const reach = 9.5 + shove * 4.5;
 			frontElbow = { x: shoulder.x + f * (reach * 0.52), y: shoulder.y + 1.8 };
 			frontHand = { x: shoulder.x + f * reach, y: shoulder.y - 0.6 - shove * 1.4 };
@@ -1701,7 +2206,7 @@ export class GalleryCaretakers {
 			const sy = Math.sin(a.scrubPhase * 1.4) * (a.isMopping ? 2.8 : 2.2);
 			frontHand = {
 				x: shoulder.x + f * 9.8 + sx,
-				y: shoulder.y + (a.isMopping ? 10.5 : 6.4) + sy,
+				y: shoulder.y + (a.isMopping ? 10.2 : 6.4) + sy,
 			};
 			frontElbow = {
 				x: (shoulder.x + frontHand.x) * 0.5 - f * 1.4,
@@ -1710,16 +2215,22 @@ export class GalleryCaretakers {
 			backElbow = { x: shoulder.x - f * 2.6, y: shoulder.y + 4.8 };
 			backHand = { x: shoulder.x - f * 4.2, y: shoulder.y + 9.2 };
 		} else {
+			// Urgent little trot holding the folded linen cloth eagerly out in front!
 			const armSwing = a.isWalking ? -stride * 0.45 : 0;
-			const frontUpperAngle = (0.34 + armSwing * 0.5) * f;
-			frontElbow = {
-				x: shoulder.x + Math.sin(frontUpperAngle) * 5.6,
-				y: shoulder.y + Math.cos(frontUpperAngle) * 5.6,
-			};
-			frontHand = {
-				x: frontElbow.x + f * (4.2 + strideCos * 0.4),
-				y: frontElbow.y + 2.2,
-			};
+			if (a.wardrobe.carryingCloth && a.isWalking) {
+				frontElbow = { x: shoulder.x + f * 4.6, y: shoulder.y + 3.4 };
+				frontHand = { x: shoulder.x + f * (9.2 + strideCos * 0.6), y: shoulder.y + 4.4 - Math.abs(stride) * 0.7 };
+			} else {
+				const frontUpperAngle = (0.34 + armSwing * 0.5) * f;
+				frontElbow = {
+					x: shoulder.x + Math.sin(frontUpperAngle) * 5.6,
+					y: shoulder.y + Math.cos(frontUpperAngle) * 5.6,
+				};
+				frontHand = {
+					x: frontElbow.x + f * (4.2 + strideCos * 0.4),
+					y: frontElbow.y + 2.2,
+				};
+			}
 
 			const backUpperAngle = (-0.24 - armSwing * 0.85) * f;
 			backElbow = {
@@ -1949,55 +2460,65 @@ export class GalleryCaretakers {
 		}
 		ctx.restore();
 
-		// Tool in hand: oversized folded towel when mopping water, folded cloth, or miniature gum eraser
+		// Tool in hand: clearly legible folded linen cloth (vividly tinted with scrubbed pigment!) or gum eraser
 		if (a.shoveTimer === 0) {
 			ctx.save();
 			ctx.translate(pose.frontHand.x, pose.frontHand.y);
 			if (a.isMopping || w.carryingCloth) {
-				const towelScale = a.isMopping ? 1.35 : 1.08;
-				ctx.rotate(f * 0.22 + (a.isScrubbing || a.isMopping ? Math.sin(a.scrubPhase) * 0.3 : 0));
-				const rx = -3.4 * towelScale;
-				const ry = -2.3 * towelScale;
-				const rw = 6.8 * towelScale;
-				const rh = 4.6 * towelScale;
+				const towelScale = a.isMopping ? 1.32 : 1.18;
+				const wringSnap =
+					a.wringTimer > 0 ? Math.sin((1 - a.wringTimer / Math.max(0.05, a.wringDuration)) * Math.PI * 4) * 0.65 : 0;
+				ctx.rotate(f * 0.22 + (a.isScrubbing || a.isMopping ? Math.sin(a.scrubPhase) * 0.3 : 0) + wringSnap);
+				const rx = -4.1 * towelScale;
+				const ry = -2.6 * towelScale;
+				const rw = 8.2 * towelScale;
+				const rh = 5.2 * towelScale;
 
 				ctx.beginPath();
-				ctx.roundRect(rx, ry, rw, rh, 1.2);
-				ctx.fillStyle = a.isMopping ? '#DCD8CA' : '#F2EFE6';
+				ctx.roundRect(rx, ry, rw, rh, 1.3);
+				ctx.fillStyle = a.isMopping ? '#E2DEC9' : '#F4F1E8';
 				ctx.fill();
 
-				// Live absorbed watercolor pigment stain spreading organically across the folded cloth!
-				if (a.stainAlpha > 0.03) {
+				// Bold, readable absorbed pigment swatch right across the folded linen cloth at 1x scale!
+				if (a.stainAlpha > 0.04) {
 					const sr = Math.round(a.stainR);
 					const sg = Math.round(a.stainG);
 					const sb = Math.round(a.stainB);
-					const darkR = Math.max(0, Math.round(sr * 0.72));
-					const darkG = Math.max(0, Math.round(sg * 0.72));
-					const darkB = Math.max(0, Math.round(sb * 0.72));
+					const darkR = Math.max(0, Math.round(sr * 0.68));
+					const darkG = Math.max(0, Math.round(sg * 0.68));
+					const darkB = Math.max(0, Math.round(sb * 0.68));
 
 					ctx.save();
 					ctx.clip();
+					// Rich saturated blotch covering the working 2/3 of the cloth so color reads immediately at 1x!
 					const stainGrad = ctx.createRadialGradient(
-						f * 1.1 * towelScale,
-						0.8 * towelScale,
-						0.4,
-						f * 0.6 * towelScale,
-						0.4 * towelScale,
-						4.4 * towelScale
+						f * 1.0 * towelScale,
+						0.5 * towelScale,
+						0.6,
+						f * 0.4 * towelScale,
+						0.2 * towelScale,
+						5.6 * towelScale
 					);
-					stainGrad.addColorStop(0, `rgba(${sr},${sg},${sb},${Math.min(0.88, a.stainAlpha * 1.15).toFixed(3)})`);
-					stainGrad.addColorStop(0.62, `rgba(${sr},${sg},${sb},${(a.stainAlpha * 0.78).toFixed(3)})`);
-					stainGrad.addColorStop(0.88, `rgba(${darkR},${darkG},${darkB},${(a.stainAlpha * 0.45).toFixed(3)})`);
+					stainGrad.addColorStop(0, `rgba(${sr},${sg},${sb},${Math.min(0.95, a.stainAlpha * 1.12).toFixed(3)})`);
+					stainGrad.addColorStop(0.68, `rgba(${sr},${sg},${sb},${Math.min(0.88, a.stainAlpha * 0.92).toFixed(3)})`);
+					stainGrad.addColorStop(0.92, `rgba(${darkR},${darkG},${darkB},${(a.stainAlpha * 0.68).toFixed(3)})`);
 					stainGrad.addColorStop(1, `rgba(${sr},${sg},${sb},0)`);
 					ctx.fillStyle = stainGrad;
 					ctx.fillRect(rx - 1, ry - 1, rw + 2, rh + 2);
 					ctx.restore();
 				}
 
-				ctx.strokeStyle = 'rgba(32, 29, 24, 0.44)';
-				ctx.lineWidth = 0.65;
+				// Crisp folded linen seam & outline
+				ctx.strokeStyle = 'rgba(32, 29, 24, 0.5)';
+				ctx.lineWidth = 0.7;
 				ctx.beginPath();
-				ctx.roundRect(rx, ry, rw, rh, 1.2);
+				ctx.roundRect(rx, ry, rw, rh, 1.3);
+				ctx.stroke();
+				ctx.strokeStyle = 'rgba(32, 29, 24, 0.22)';
+				ctx.lineWidth = 0.55;
+				ctx.beginPath();
+				ctx.moveTo(rx + 1.2, 0);
+				ctx.lineTo(rx + rw - 1.2, 0);
 				ctx.stroke();
 			} else {
 				ctx.rotate(f * -0.4 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.34 : 0));

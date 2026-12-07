@@ -3,6 +3,10 @@ export interface WetSpot {
 	x: number; // document X
 	y: number; // document Y
 	radius: number;
+	sweepHalfW?: number;
+	sweepHalfH?: number;
+	peakX?: number;
+	peakY?: number;
 }
 
 export interface SurfaceGradientSample {
@@ -177,6 +181,7 @@ export class WaterSpillEngine {
 	private readonly sheenImg: ImageData | null;
 
 	private readonly wetness = new Float32Array(GRID_W * GRID_H);
+	private readonly moppedMask = new Uint8Array(GRID_W * GRID_H);
 	private readonly smoothWetA = new Float32Array(GRID_W * GRID_H);
 	private readonly smoothWetB = new Float32Array(GRID_W * GRID_H);
 	private readonly cockle = new Float32Array(GRID_W * GRID_H);
@@ -424,7 +429,9 @@ export class WaterSpillEngine {
 		if (!this.active) {
 			this.anchorScrollY = window.scrollY;
 			this.precomputePaperFields((Date.now() ^ 0x5f3759df) >>> 0);
+			this.moppedMask.fill(0);
 		} else if (isDeluge) {
+			this.moppedMask.fill(0);
 			// On a Double-Wash deluge, give existing resting beads a playful fresh downward nudge
 			for (const b of this.surfaceBeads) {
 				if (Math.random() < 0.72) {
@@ -611,14 +618,130 @@ export class WaterSpillEngine {
 
 	public getWetSpots(): WetSpot[] {
 		if (this.wetSpots.length === 0) {
-			// Once helpers have already physically mopped all spots this wash, only rebuild if a
-			// substantial wet puddle (> 0.34) remains; faint damp fringes finish air-evaporating cleanly.
-			const threshold = this.hadSpotsMopped ? 0.34 : 0.08;
-			if (this.getMaxWetness() > threshold) {
+			// Rebuild if any substantial wet patch or clinging macro droplet remains!
+			const threshold = this.hadSpotsMopped ? 0.24 : 0.08;
+			if (this.getMaxWetness() > threshold || this.surfaceBeads.length > 0) {
 				this.rebuildWetSpots();
 			}
 		}
 		return this.wetSpots.map((s) => ({ ...s }));
+	}
+
+	/** Check whether any visible wet paper (>= 0.14) or clinging droplet remains near (pageX, pageY) */
+	public isZoneStillWet(pageX: number, pageY: number, radiusPx = 68): boolean {
+		if (!this.active || this.viewW <= 0 || this.viewH <= 0) return false;
+		const clientX = pageX - window.scrollX;
+		const clientY = pageY - this.anchorScrollY;
+
+		for (const b of this.surfaceBeads) {
+			if (Math.hypot(b.x - clientX, b.y - pageY) <= radiusPx) return true;
+		}
+
+		const uCenter = clientX / this.viewW;
+		const vCenter = clientY / this.viewH;
+		const rx = radiusPx / this.viewW;
+		const ry = radiusPx / this.viewH;
+		const gxMin = Math.max(0, Math.floor((uCenter - rx) * (GRID_W - 1)));
+		const gxMax = Math.min(GRID_W - 1, Math.ceil((uCenter + rx) * (GRID_W - 1)));
+		const gyMin = Math.max(0, Math.floor((vCenter - ry) * (GRID_H - 1)));
+		const gyMax = Math.min(GRID_H - 1, Math.ceil((vCenter + ry) * (GRID_H - 1)));
+
+		for (let gy = gyMin; gy <= gyMax; gy++) {
+			for (let gx = gxMin; gx <= gxMax; gx++) {
+				if (this.wetness[gy * GRID_W + gx] >= 0.14) return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Dynamically locate the nearest remaining un-dried wet patch (>= 0.14) or clinging droplet
+	 * not already claimed by another helper, so helpers physically finish drying 100% of the sheet
+	 * on Wave 1 without ever leaving stray corner smudges or looping into extra waves!
+	 */
+	public findNearestRemainingWetPatch(
+		fromX: number,
+		fromY: number,
+		claimedTargets: ReadonlyArray<{ x: number; y: number }>
+	): WetSpot | null {
+		if (!this.active || this.viewW <= 0 || this.viewH <= 0) return null;
+		const sx = window.scrollX;
+
+		const isClaimed = (px: number, py: number): boolean => {
+			for (const c of claimedTargets) {
+				if (Math.hypot(c.x - px, c.y - py) < 88) return true;
+			}
+			return false;
+		};
+
+		// 1. Check any clinging macro droplets first (guaranteed 100% physical wipe!)
+		let bestBead: { x: number; y: number; dist: number } | null = null;
+		for (const b of this.surfaceBeads) {
+			const bx = sx + b.x;
+			const by = b.y;
+			if (isClaimed(bx, by)) continue;
+			const d = Math.hypot(bx - fromX, by - fromY);
+			if (!bestBead || d < bestBead.dist) {
+				bestBead = { x: bx, y: by, dist: d };
+			}
+		}
+		if (bestBead) {
+			return {
+				id: this.nextSpotId++,
+				x: bestBead.x,
+				y: bestBead.y,
+				radius: 74,
+				sweepHalfW: 16,
+				sweepHalfH: 14,
+				peakX: bestBead.x,
+				peakY: bestBead.y,
+			};
+		}
+
+		// 2. Scan coarse 12x9 blocks across the entire wetness grid for ANY remaining pixel >= 0.14
+		let bestSpot: { x: number; y: number; score: number } | null = null;
+		const stepX = 16;
+		const stepY = 16;
+		for (let gy0 = 0; gy0 < GRID_H; gy0 += stepY) {
+			const gy1 = Math.min(GRID_H, gy0 + stepY);
+			for (let gx0 = 0; gx0 < GRID_W; gx0 += stepX) {
+				const gx1 = Math.min(GRID_W, gx0 + stepX);
+				let maxVal = 0;
+				let peakGx = gx0;
+				let peakGy = gy0;
+				for (let gy = gy0; gy < gy1; gy++) {
+					const row = gy * GRID_W;
+					for (let gx = gx0; gx < gx1; gx++) {
+						const v = this.wetness[row + gx];
+						if (v > maxVal) {
+							maxVal = v;
+							peakGx = gx;
+							peakGy = gy;
+						}
+					}
+				}
+				if (maxVal < 0.14) continue;
+				const docX = sx + (peakGx / (GRID_W - 1)) * this.viewW;
+				const docY = this.anchorScrollY + (peakGy / (GRID_H - 1)) * this.viewH;
+				if (isClaimed(docX, docY)) continue;
+				const dist = Math.hypot(docX - fromX, docY - fromY);
+				if (!bestSpot || dist < bestSpot.score) {
+					bestSpot = { x: docX, y: docY, score: dist };
+				}
+			}
+		}
+
+		if (!bestSpot) return null;
+		return {
+			id: this.nextSpotId++,
+			x: bestSpot.x,
+			y: bestSpot.y,
+			radius: 78,
+			sweepHalfW: 20,
+			sweepHalfH: 18,
+			peakX: bestSpot.x,
+			peakY: bestSpot.y,
+		};
 	}
 
 	public removeWetSpot(id: number): void {
@@ -634,53 +757,67 @@ export class WaterSpillEngine {
 
 	/**
 	 * Physically blot & dry the soaked sheet AND wipe away clinging real water droplets
-	 * directly beneath a helper's moving towel.
+	 * directly beneath a helper's moving towel (~58-78px radius, matched to the character's cloth).
 	 */
-	public mopAt(pageX: number, pageY: number, radiusPx = 92): void {
+	public mopAt(pageX: number, pageY: number, radiusPx = 68): void {
 		if (!this.active || this.viewW <= 0 || this.viewH <= 0) return;
+		const effectiveRad = Math.max(48, Math.min(82, radiusPx));
 		const clientX = pageX - window.scrollX;
 		const clientY = pageY - this.anchorScrollY;
 
 		const uCenter = clientX / this.viewW;
 		const vCenter = clientY / this.viewH;
-		const rx = radiusPx / this.viewW;
-		const ry = radiusPx / this.viewH;
+		const rx = effectiveRad / this.viewW;
+		const ry = effectiveRad / this.viewH;
+		const markRx = rx * 1.28;
+		const markRy = ry * 1.28;
 
-		const gxMin = Math.max(0, Math.floor((uCenter - rx) * (GRID_W - 1)));
-		const gxMax = Math.min(GRID_W - 1, Math.ceil((uCenter + rx) * (GRID_W - 1)));
-		const gyMin = Math.max(0, Math.floor((vCenter - ry) * (GRID_H - 1)));
-		const gyMax = Math.min(GRID_H - 1, Math.ceil((vCenter + ry) * (GRID_H - 1)));
+		const gxMin = Math.max(0, Math.floor((uCenter - markRx) * (GRID_W - 1)));
+		const gxMax = Math.min(GRID_W - 1, Math.ceil((uCenter + markRx) * (GRID_W - 1)));
+		const gyMin = Math.max(0, Math.floor((vCenter - markRy) * (GRID_H - 1)));
+		const gyMax = Math.min(GRID_H - 1, Math.ceil((vCenter + markRy) * (GRID_H - 1)));
 
 		let driedAny = false;
 		for (let gy = gyMin; gy <= gyMax; gy++) {
+			const dyMark = (gy / (GRID_H - 1) - vCenter) / markRy;
+			if (dyMark * dyMark >= 1) continue;
 			const dy = (gy / (GRID_H - 1) - vCenter) / ry;
 			const dy2 = dy * dy;
-			if (dy2 >= 1) continue;
 			for (let gx = gxMin; gx <= gxMax; gx++) {
+				const dxMark = (gx / (GRID_W - 1) - uCenter) / markRx;
+				if (dxMark * dxMark + dyMark * dyMark >= 1) continue;
+				const idx = gy * GRID_W + gx;
+				// Mark nearby damp rim as physically visited by a helper's towel so faint < 0.14 fringes can air-finish
+				this.moppedMask[idx] = 1;
+
 				const dx = (gx / (GRID_W - 1) - uCenter) / rx;
 				const d2 = dx * dx + dy2;
 				if (d2 >= 1) continue;
-				const idx = gy * GRID_W + gx;
 				if (this.wetness[idx] <= 0.001 && this.cockle[idx] <= 0.001) continue;
 
 				const dist01 = Math.sqrt(d2);
-				// Decisive inner towel core dries completely; smooth falloff toward towel edge
-				const falloff = dist01 < 0.55 ? 1.0 : smoothstep((1 - dist01) / 0.45);
-				this.wetness[idx] = Math.max(0, this.wetness[idx] - falloff * 0.86);
-				this.cockle[idx] = Math.max(0, this.cockle[idx] - falloff * 0.64);
-				if (this.wetness[idx] < 0.08) this.wetness[idx] = 0;
+				// Crisp full-width towel core opens dry alabaster right behind the helper's moving cloth
+				// without leaving a wide half-wet grey smudge ring!
+				const falloff = dist01 < 0.78 ? 1.0 : smoothstep((1 - dist01) / 0.22);
+				this.wetness[idx] = Math.max(0, this.wetness[idx] - falloff * 0.98);
+				this.cockle[idx] = Math.max(0, this.cockle[idx] - falloff * 0.84);
+				if (this.wetness[idx] < 0.13) this.wetness[idx] = 0;
 				driedAny = true;
 			}
 		}
 
-		// Physically wipe away any clinging real water beads caught under the helper's towel!
+		// Physically wipe away clinging macro water droplets the EXACT frame a helper's cloth passes over them!
 		for (let i = this.surfaceBeads.length - 1; i >= 0; i--) {
 			const b = this.surfaceBeads[i];
 			const dist = Math.hypot(b.x - clientX, b.y - pageY);
-			if (dist < radiusPx * 0.98) {
-				b.alpha -= 0.48;
-				b.size *= 0.74;
-				if (b.alpha <= 0.06 || b.size < 4) {
+			if (dist < effectiveRad * 0.72) {
+				// Direct wipe under the cloth -> cleanly absorbed in one stroke!
+				this.surfaceBeads.splice(i, 1);
+				driedAny = true;
+			} else if (dist < effectiveRad * 0.96) {
+				b.alpha -= 0.62;
+				b.size *= 0.7;
+				if (b.alpha <= 0.08 || b.size < 4) {
 					this.surfaceBeads.splice(i, 1);
 				}
 				driedAny = true;
@@ -688,7 +825,7 @@ export class WaterSpillEngine {
 		}
 
 		if (driedAny) {
-			this.onMopArea?.(pageX, pageY, radiusPx);
+			this.onMopArea?.(pageX, pageY, effectiveRad);
 			if (this.dryWisps.length < 24 && Math.random() < 0.35) {
 				this.dryWisps.push({
 					x: clientX + (Math.random() - 0.5) * 18,
@@ -705,9 +842,9 @@ export class WaterSpillEngine {
 		}
 	}
 
-	public mopSegment(x0: number, y0: number, x1: number, y1: number, radiusPx = 92): void {
+	public mopSegment(x0: number, y0: number, x1: number, y1: number, radiusPx = 68): void {
 		const dist = Math.hypot(x1 - x0, y1 - y0);
-		const steps = Math.max(1, Math.min(6, Math.ceil(dist / 26)));
+		const steps = Math.max(1, Math.min(8, Math.ceil(dist / 22)));
 		for (let i = 1; i <= steps; i++) {
 			const t = i / steps;
 			this.mopAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, radiusPx);
@@ -716,6 +853,7 @@ export class WaterSpillEngine {
 
 	public clearImmediate(): void {
 		this.wetness.fill(0);
+		this.moppedMask.fill(0);
 		this.cockle.fill(0);
 		this.sprites = [];
 		this.blooms = [];
@@ -744,7 +882,9 @@ export class WaterSpillEngine {
 
 	private rebuildWetSpots(): void {
 		this.wetSpots = [];
-		const cols = this.viewW <= 768 ? 3 : 5;
+		// Balanced 4x3 (desktop) / 2x3 (mobile) blotting grid paired with 3-point Z-swipes
+		// at physical ~72-78px cloth radius: dries every patch & droplet cleanly on Wave 1!
+		const cols = this.viewW <= 768 ? 2 : 4;
 		const rows = 3;
 		const sx = window.scrollX;
 
@@ -761,6 +901,11 @@ export class WaterSpillEngine {
 				let weightSum = 0;
 				let sumX = 0;
 				let sumY = 0;
+				let wetMinX = Infinity;
+				let wetMaxX = -Infinity;
+				let wetMinY = Infinity;
+				let wetMaxY = -Infinity;
+
 				for (let gy = gyStart; gy < gyEnd; gy++) {
 					for (let gx = gxStart; gx < gxEnd; gx++) {
 						const val = this.wetness[gy * GRID_W + gx];
@@ -771,29 +916,64 @@ export class WaterSpillEngine {
 							peakX = wx;
 							peakY = wy;
 						}
-						if (val > 0.14) {
+						if (val > 0.16) {
 							weightSum += val;
 							sumX += wx * val;
 							sumY += wy * val;
+							if (wx < wetMinX) wetMinX = wx;
+							if (wx > wetMaxX) wetMaxX = wx;
+							if (wy < wetMinY) wetMinY = wy;
+							if (wy > wetMaxY) wetMaxY = wy;
 						}
 					}
 				}
-				const minPeak = this.hadSpotsMopped ? 0.34 : 0.18;
+				const minPeak = this.hadSpotsMopped ? 0.22 : 0.16;
 				if (maxLocal > minPeak && weightSum > 0) {
 					const avgX = sumX / weightSum;
 					const avgY = sumY / weightSum;
-					// Bias toward peak wet pixel so corner fringes are never missed
-					const docX = sx + avgX * 0.45 + peakX * 0.55;
-					const docY = this.anchorScrollY + avgY * 0.45 + peakY * 0.55;
-					const cellW = this.viewW / cols;
-					const cellH = this.viewH / rows;
+					const pDocX = sx + peakX;
+					const pDocY = this.anchorScrollY + peakY;
+					// On follow-up passes after Wave 1, aim dead-center on the exact wettest pixel so no corner ever escapes!
+					const docX = this.hadSpotsMopped ? pDocX : sx + avgX * 0.5 + peakX * 0.5;
+					const docY = this.hadSpotsMopped ? pDocY : this.anchorScrollY + avgY * 0.5 + peakY * 0.5;
+					const spanW = wetMaxX > wetMinX ? (wetMaxX - wetMinX) * 0.45 : 54;
+					const spanH = wetMaxY > wetMinY ? (wetMaxY - wetMinY) * 0.42 : 42;
 					this.wetSpots.push({
 						id: this.nextSpotId++,
-						x: Math.max(18, Math.min(this.viewW - 18, docX)),
-						y: Math.max(62, docY),
-						radius: Math.max(135, Math.hypot(cellW, cellH) * 0.78),
+						x: Math.max(8, Math.min(this.viewW - 8, docX)),
+						y: Math.max(58, docY),
+						radius: 78,
+						sweepHalfW: this.hadSpotsMopped ? Math.min(48, Math.max(18, spanW)) : Math.max(32, Math.min(82, spanW)),
+						sweepHalfH: this.hadSpotsMopped ? Math.min(36, Math.max(16, spanH)) : Math.max(24, Math.min(54, spanH)),
+						peakX: Math.max(6, Math.min(this.viewW - 6, pDocX)),
+						peakY: Math.max(58, pDocY),
 					});
 				}
+			}
+		}
+
+		// Ensure every clinging macro water droplet is covered by a helper's physical wiping pass!
+		for (const b of this.surfaceBeads) {
+			const bx = sx + b.x;
+			const by = b.y;
+			let covered = false;
+			for (const s of this.wetSpots) {
+				const sw = (s.sweepHalfW ?? 44) + 64;
+				const sh = (s.sweepHalfH ?? 34) + 64;
+				if (Math.abs(bx - s.x) <= sw && Math.abs(by - s.y) <= sh) {
+					covered = true;
+					break;
+				}
+			}
+			if (!covered) {
+				this.wetSpots.push({
+					id: this.nextSpotId++,
+					x: Math.max(16, Math.min(this.viewW - 16, bx)),
+					y: Math.max(64, by),
+					radius: 72,
+					sweepHalfW: 16,
+					sweepHalfH: 14,
+				});
 			}
 		}
 	}
@@ -921,6 +1101,7 @@ export class WaterSpillEngine {
 						const targetW = b.strength * (0.82 + this.fiberNoise[idx] * 0.18) * falloff;
 						if (targetW > this.wetness[idx]) {
 							this.wetness[idx] += (targetW - this.wetness[idx]) * Math.min(1, dt * 11);
+							if (this.wetness[idx] > 0.14) this.moppedMask[idx] = 0;
 						}
 					}
 				}
@@ -1026,49 +1207,53 @@ export class WaterSpillEngine {
 			}
 		}
 
-		// 5. Cellulose fiber cockle swelling & relaxing + clean air-evap tail for faint damp fringes
+		// 5. Cellulose fiber cockle swelling & relaxing + STRICT post-towel damp-rim evaporation
+		// NEVER evaporate untouched wet zones out from under the helpers!
 		let maxDelta = 0;
 		let sumWet = 0;
 		let maxWet = 0;
 		let maxCockle = 0;
 		const donePouring = this.sprites.length === 0 && this.blooms.length === 0;
-		const allSpotsCleared = donePouring && this.hadSpotsMopped && this.wetSpots.length === 0;
-		const evapCutoff = allSpotsCleared ? 0.38 : 0.22;
-		const evapRate = allSpotsCleared ? 0.62 : 0.3;
-		for (let i = 0; i < this.wetness.length; i++) {
-			let w = this.wetness[i];
-			if (donePouring && w > 0 && w < evapCutoff) {
-				const prevW = w;
-				w = Math.max(0, w - dt * evapRate);
-				this.wetness[i] = w;
-				const dw = Math.abs(prevW - w);
-				if (dw > maxDelta) maxDelta = dw;
-			}
-			const targetC = w > 0.04 ? smoothstep((w - 0.04) / 0.62) : 0;
-			const c = this.cockle[i];
-			const rate = targetC > c ? 2.5 : 5.4;
-			const nextC = c + (targetC - c) * Math.min(1, dt * rate);
-			const diff = Math.abs(nextC - c);
-			if (diff > maxDelta) maxDelta = diff;
-			this.cockle[i] = nextC < 0.004 && w < 0.01 ? 0 : nextC;
+		const allSpotsCleared = donePouring && this.hadSpotsMopped && this.wetSpots.length === 0 && this.surfaceBeads.length === 0;
+		for (let gy = 0; gy < GRID_H; gy++) {
+			const nearYEdge = gy < 16 || gy > GRID_H - 10;
+			const rowOff = gy * GRID_W;
+			for (let gx = 0; gx < GRID_W; gx++) {
+				const i = rowOff + gx;
+				let w = this.wetness[i];
+				// Ambient air-evaporation is strictly limited to faint residual damp rims (w < 0.14)
+				// AFTER a helper's towel has physically passed nearby (moppedMask === 1), plus faint
+				// damp residual slivers (< 0.25) ONLY AFTER every wet spot & clinging droplet has been mopped!
+				const nearEdge = nearYEdge || gx < 10 || gx > GRID_W - 10;
+				const canEvapResidual =
+					donePouring &&
+					w > 0 &&
+					((this.moppedMask[i] === 1 && w < 0.14) ||
+						(allSpotsCleared && (w < 0.25 || (nearEdge && w < 0.34))));
+				if (canEvapResidual) {
+					const prevW = w;
+					w = Math.max(0, w - dt * (allSpotsCleared ? 0.65 : 0.44));
+					this.wetness[i] = w;
+					const dw = Math.abs(prevW - w);
+					if (dw > maxDelta) maxDelta = dw;
+				}
+				const targetC = w > 0.04 ? smoothstep((w - 0.04) / 0.62) : 0;
+				const c = this.cockle[i];
+				const rate = targetC > c ? 2.5 : 5.8;
+				const nextC = c + (targetC - c) * Math.min(1, dt * rate);
+				const diff = Math.abs(nextC - c);
+				if (diff > maxDelta) maxDelta = diff;
+				this.cockle[i] = nextC < 0.004 && w < 0.01 ? 0 : nextC;
 
-			sumWet += w;
-			if (w > maxWet) maxWet = w;
-			if (this.cockle[i] > maxCockle) maxCockle = this.cockle[i];
+				sumWet += w;
+				if (w > maxWet) maxWet = w;
+				if (this.cockle[i] > maxCockle) maxCockle = this.cockle[i];
+			}
 		}
 
 		if (maxDelta > 0.0012) {
 			stillAnimating = true;
 			this.gridDirty = true;
-		}
-
-		// Fade any orphaned tiny droplets once the whole sheet is completely dry
-		if (donePouring && maxWet < 0.04 && this.surfaceBeads.length > 0) {
-			stillAnimating = true;
-			for (let i = this.surfaceBeads.length - 1; i >= 0; i--) {
-				this.surfaceBeads[i].alpha -= dt * 1.8;
-				if (this.surfaceBeads[i].alpha <= 0) this.surfaceBeads.splice(i, 1);
-			}
 		}
 
 		// 6. Subtle evaporating wisps behind moving blotter towels

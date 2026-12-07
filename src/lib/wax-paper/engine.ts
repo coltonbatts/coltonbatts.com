@@ -435,6 +435,23 @@ export class WaxPaperEngine {
 		return paths;
 	}
 
+	/** Return true if any non-eraser wax stroke point falls within the given document rect (padded) */
+	public hasMarksInRect(left: number, top: number, right: number, bottom: number, pad = 12): boolean {
+		const cx = this.getCenterX();
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (!stick || stick.isEraser || s.points.length === 0) continue;
+			if (s.maxY < top - pad || s.minY > bottom + pad) continue;
+			for (const pt of s.points) {
+				const px = cx + pt.dx;
+				if (px >= left - pad && px <= right + pad && pt.y >= top - pad && pt.y <= bottom + pad) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Remove a stroke record AFTER a helper has physically traced and scrubbed it off the canvas.
 	 * Never wipes canvas pixels — every erased pixel comes strictly from physical scrubbing!
@@ -591,18 +608,18 @@ export class WaxPaperEngine {
 	}
 
 	/**
-	 * Stamp a tiny stubborn pooled watercolor drip-bottom bead left behind by a hasty
-	 * Wave 1 helper, giving the Wave 2 detail-inspector a real visible drop to polish off!
+	 * Stamp a crisp dried watercolor teardrop bead left behind by a hasty Wave 1 helper,
+	 * giving the Wave 2 detail-inspector a real visible drop to spot and polish off!
 	 */
 	public stampPooledBeadResidue(pageX: number, pageY: number, pigmentHex: string): void {
 		this.syncStageDimensions();
 		const rgb = hexToRgb(pigmentHex);
-		const radius = 7.5;
+		const radius = 6.2;
 		const minTile = Math.max(0, Math.floor((pageY - radius - 6) / TILE_HEIGHT));
 		const maxTile = Math.max(0, Math.floor((pageY + radius + 6) / TILE_HEIGHT));
-		const darkR = Math.max(0, Math.round(rgb.r * 0.72));
-		const darkG = Math.max(0, Math.round(rgb.g * 0.72));
-		const darkB = Math.max(0, Math.round(rgb.b * 0.72));
+		const darkR = Math.max(0, Math.round(rgb.r * 0.6));
+		const darkG = Math.max(0, Math.round(rgb.g * 0.6));
+		const darkB = Math.max(0, Math.round(rgb.b * 0.6));
 
 		for (let t = minTile; t <= maxTile; t++) {
 			const tile = this.getOrCreateTile(t);
@@ -610,23 +627,30 @@ export class WaxPaperEngine {
 			const top = t * TILE_HEIGHT;
 			const ctx = tile.ctx;
 			const ly = pageY - top;
+			const rx = radius * 0.88;
+			const ry = radius * 1.12;
 			ctx.save();
-			// Soft translucent watercolor drop body
-			const grad = ctx.createRadialGradient(pageX, ly - 1.2, 0.8, pageX, ly + 0.8, radius);
-			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.34)`);
-			grad.addColorStop(0.68, `rgba(${rgb.r},${rgb.g},${rgb.b},0.56)`);
-			grad.addColorStop(0.92, `rgba(${darkR},${darkG},${darkB},0.64)`);
-			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0)`);
+			ctx.translate(pageX, ly);
+			const traceDrop = () => {
+				ctx.beginPath();
+				ctx.moveTo(0, -ry * 1.18);
+				ctx.bezierCurveTo(rx * 0.44, -ry * 0.52, rx * 1.16, ry * 0.14, rx * 0.92, ry * 0.66);
+				ctx.bezierCurveTo(rx * 0.68, ry * 1.04, -rx * 0.68, ry * 1.04, -rx * 0.92, ry * 0.66);
+				ctx.bezierCurveTo(-rx * 1.16, ry * 0.14, -rx * 0.44, -ry * 0.52, 0, -ry * 1.18);
+				ctx.closePath();
+			};
+			const grad = ctx.createRadialGradient(0, -ry * 0.2, 0.8, 0, ry * 0.22, ry * 1.04);
+			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.46)`);
+			grad.addColorStop(0.65, `rgba(${rgb.r},${rgb.g},${rgb.b},0.72)`);
+			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0.84)`);
+			traceDrop();
 			ctx.fillStyle = grad;
-			ctx.beginPath();
-			ctx.ellipse(pageX, ly, radius * 0.86, radius * 1.06, 0, 0, Math.PI * 2);
 			ctx.fill();
 
-			// Crisp capillary pigment tide-rim along the lower belly
-			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},0.52)`;
-			ctx.lineWidth = 1.25;
-			ctx.beginPath();
-			ctx.arc(pageX, ly + 0.6, radius * 0.72, Math.PI * 0.14, Math.PI * 0.86);
+			// Crisp capillary pigment tide-rim all around the dried teardrop
+			traceDrop();
+			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},0.74)`;
+			ctx.lineWidth = 1.05;
 			ctx.stroke();
 			ctx.restore();
 		}

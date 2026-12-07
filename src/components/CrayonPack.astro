@@ -1548,6 +1548,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				},
 				onStrokeEnd() {
 					foley.endWaxStroke();
+					pigmentMelt?.syncMarkedPrintElements();
 					scheduleAutonomousCaretakers();
 				},
 				onStrokeRemoved(strokeId) {
