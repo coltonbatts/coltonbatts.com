@@ -107,8 +107,8 @@ interface DryWisp {
 	maxLife: number;
 }
 
-const GRID_W = 192;
-const GRID_H = 144;
+const GRID_W = 320;
+const GRID_H = 216;
 
 function hash2(ix: number, iy: number, seed: number): number {
 	let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
@@ -185,9 +185,12 @@ export class WaterSpillEngine {
 	private readonly smoothWetA = new Float32Array(GRID_W * GRID_H);
 	private readonly smoothWetB = new Float32Array(GRID_W * GRID_H);
 	private readonly cockle = new Float32Array(GRID_W * GRID_H);
+	private readonly smoothCockleA = new Float32Array(GRID_W * GRID_H);
+	private readonly smoothCockleB = new Float32Array(GRID_W * GRID_H);
 	private readonly fiberNoise = new Float32Array(GRID_W * GRID_H);
 	private readonly baseRipple = new Float32Array(GRID_W * GRID_H);
-	private readonly heightField = new Float32Array(GRID_W * GRID_H);
+	private readonly baseSlopeX = new Float32Array(GRID_W * GRID_H);
+	private readonly baseSlopeY = new Float32Array(GRID_W * GRID_H);
 
 	private sprites: SplashSprite[] = [];
 	private blooms: SoakBloom[] = [];
@@ -286,6 +289,21 @@ export class WaterSpillEngine {
 				this.baseRipple[idx] = broad + medium + diagonalCrease;
 			}
 		}
+
+		// Precompute smooth analytical 3D wrinkle slopes from baseRipple so normal lighting
+		// scales smoothly by blurred cockle without ever generating stair-stepped cliff spikes
+		// along caretaker towel-wiped boundaries.
+		for (let gy = 0; gy < GRID_H; gy++) {
+			const ym = Math.max(0, gy - 2) * GRID_W;
+			const yp = Math.min(GRID_H - 1, gy + 2) * GRID_W;
+			const row = gy * GRID_W;
+			for (let gx = 0; gx < GRID_W; gx++) {
+				const xm = Math.max(0, gx - 2);
+				const xp = Math.min(GRID_W - 1, gx + 2);
+				this.baseSlopeX[row + gx] = (this.baseRipple[row + xp] - this.baseRipple[row + xm]) * 2.35;
+				this.baseSlopeY[row + gx] = (this.baseRipple[yp + gx] - this.baseRipple[ym + gx]) * 2.15;
+			}
+		}
 	}
 
 	public hasWater(): boolean {
@@ -346,8 +364,8 @@ export class WaterSpillEngine {
 		const wetness = this.sampleGridBilinear(this.wetness, u, v);
 		const fiber = this.sampleGridBilinear(this.fiberNoise, u, v);
 
-		const stepU = 2 / (GRID_W - 1);
-		const stepV = 2 / (GRID_H - 1);
+		const stepU = 3 / (GRID_W - 1);
+		const stepV = 3 / (GRID_H - 1);
 		const hL = this.sampleEffectiveHeight(Math.max(0, u - stepU), v);
 		const hR = this.sampleEffectiveHeight(Math.min(1, u + stepU), v);
 		const hU = this.sampleEffectiveHeight(u, Math.max(0, v - stepV));
@@ -698,10 +716,10 @@ export class WaterSpillEngine {
 			};
 		}
 
-		// 2. Scan coarse 12x9 blocks across the entire wetness grid for ANY remaining pixel >= 0.14
+		// 2. Scan coarse 13x9 blocks across the entire wetness grid for ANY remaining pixel >= 0.14
 		let bestSpot: { x: number; y: number; score: number } | null = null;
-		const stepX = 16;
-		const stepY = 16;
+		const stepX = 24;
+		const stepY = 24;
 		for (let gy0 = 0; gy0 < GRID_H; gy0 += stepY) {
 			const gy1 = Math.min(GRID_H, gy0 + stepY);
 			for (let gx0 = 0; gx0 < GRID_W; gx0 += stepX) {
@@ -769,8 +787,8 @@ export class WaterSpillEngine {
 		const vCenter = clientY / this.viewH;
 		const rx = effectiveRad / this.viewW;
 		const ry = effectiveRad / this.viewH;
-		const markRx = rx * 1.28;
-		const markRy = ry * 1.28;
+		const markRx = rx * 1.36;
+		const markRy = ry * 1.36;
 
 		const gxMin = Math.max(0, Math.floor((uCenter - markRx) * (GRID_W - 1)));
 		const gxMax = Math.min(GRID_W - 1, Math.ceil((uCenter + markRx) * (GRID_W - 1)));
@@ -792,16 +810,18 @@ export class WaterSpillEngine {
 
 				const dx = (gx / (GRID_W - 1) - uCenter) / rx;
 				const d2 = dx * dx + dy2;
-				if (d2 >= 1) continue;
+				if (d2 >= 1.36) continue;
 				if (this.wetness[idx] <= 0.001 && this.cockle[idx] <= 0.001) continue;
 
 				const dist01 = Math.sqrt(d2);
-				// Crisp full-width towel core opens dry alabaster right behind the helper's moving cloth
-				// without leaving a wide half-wet grey smudge ring!
-				const falloff = dist01 < 0.78 ? 1.0 : smoothstep((1 - dist01) / 0.22);
+				// Soft organic cotton-rag feather prevents stair-stepped pixel circles while
+				// keeping the central towel core decisively dry behind the helper's moving cloth.
+				const organicDist = dist01 + (this.fiberNoise[idx] - 0.5) * 0.12;
+				const falloff = organicDist < 0.66 ? 1.0 : smoothstep((1.12 - organicDist) / 0.46);
+				if (falloff <= 0.001) continue;
 				this.wetness[idx] = Math.max(0, this.wetness[idx] - falloff * 0.98);
-				this.cockle[idx] = Math.max(0, this.cockle[idx] - falloff * 0.84);
-				if (this.wetness[idx] < 0.13) this.wetness[idx] = 0;
+				this.cockle[idx] = Math.max(0, this.cockle[idx] - falloff * 0.9);
+				if (this.wetness[idx] < 0.02) this.wetness[idx] = 0;
 				driedAny = true;
 			}
 		}
@@ -1216,23 +1236,23 @@ export class WaterSpillEngine {
 		const donePouring = this.sprites.length === 0 && this.blooms.length === 0;
 		const allSpotsCleared = donePouring && this.hadSpotsMopped && this.wetSpots.length === 0 && this.surfaceBeads.length === 0;
 		for (let gy = 0; gy < GRID_H; gy++) {
-			const nearYEdge = gy < 16 || gy > GRID_H - 10;
+			const nearYEdge = gy < 24 || gy > GRID_H - 16;
 			const rowOff = gy * GRID_W;
 			for (let gx = 0; gx < GRID_W; gx++) {
 				const i = rowOff + gx;
 				let w = this.wetness[i];
-				// Ambient air-evaporation is strictly limited to faint residual damp rims (w < 0.14)
+				// Ambient air-evaporation is strictly limited to faint residual damp rims (w < 0.24)
 				// AFTER a helper's towel has physically passed nearby (moppedMask === 1), plus faint
-				// damp residual slivers (< 0.25) ONLY AFTER every wet spot & clinging droplet has been mopped!
-				const nearEdge = nearYEdge || gx < 10 || gx > GRID_W - 10;
+				// damp residual slivers (< 0.28) ONLY AFTER every wet spot & clinging droplet has been mopped!
+				const nearEdge = nearYEdge || gx < 16 || gx > GRID_W - 16;
 				const canEvapResidual =
 					donePouring &&
 					w > 0 &&
-					((this.moppedMask[i] === 1 && w < 0.14) ||
-						(allSpotsCleared && (w < 0.25 || (nearEdge && w < 0.34))));
+					((this.moppedMask[i] === 1 && w < 0.24) ||
+						(allSpotsCleared && (w < 0.28 || (nearEdge && w < 0.36))));
 				if (canEvapResidual) {
 					const prevW = w;
-					w = Math.max(0, w - dt * (allSpotsCleared ? 0.65 : 0.44));
+					w = Math.max(0, w - dt * (allSpotsCleared ? 0.72 : 0.58));
 					this.wetness[i] = w;
 					const dw = Math.abs(prevW - w);
 					if (dw > maxDelta) maxDelta = dw;
@@ -1306,52 +1326,53 @@ export class WaterSpillEngine {
 		this.onWetChange?.(Math.min(1, this.lastAvgWet * 1.45));
 	}
 
+	private blurField(src: Float32Array, tmp: Float32Array, dst: Float32Array, passes: number): void {
+		let input = src;
+		for (let pass = 0; pass < passes; pass++) {
+			for (let gy = 0; gy < GRID_H; gy++) {
+				const row = gy * GRID_W;
+				tmp[row] = input[row] * 0.75 + input[row + 1] * 0.25;
+				for (let gx = 1; gx < GRID_W - 1; gx++) {
+					tmp[row + gx] = input[row + gx - 1] * 0.25 + input[row + gx] * 0.5 + input[row + gx + 1] * 0.25;
+				}
+				tmp[row + GRID_W - 1] = input[row + GRID_W - 2] * 0.25 + input[row + GRID_W - 1] * 0.75;
+			}
+			for (let gy = 0; gy < GRID_H; gy++) {
+				const ym = (gy > 0 ? gy - 1 : 0) * GRID_W;
+				const yc = gy * GRID_W;
+				const yp = (gy < GRID_H - 1 ? gy + 1 : GRID_H - 1) * GRID_W;
+				for (let gx = 0; gx < GRID_W; gx++) {
+					dst[yc + gx] = tmp[ym + gx] * 0.25 + tmp[yc + gx] * 0.5 + tmp[yp + gx] * 0.25;
+				}
+			}
+			input = dst;
+		}
+	}
+
 	private updatePaperBuffers(): void {
 		if (!this.shadeBufCtx || !this.sheenBufCtx || !this.shadeImg || !this.sheenImg) return;
 
-		for (let i = 0; i < this.heightField.length; i++) {
-			this.heightField[i] = this.baseRipple[i] * this.cockle[i];
-		}
-
-		// Two-pass separable [0.25, 0.5, 0.25] optical blur on the wet field eliminates
-		// all grid-cell stair-stepping along curved damp cotton-rag boundaries on Retina screens!
-		for (let gy = 0; gy < GRID_H; gy++) {
-			const row = gy * GRID_W;
-			for (let gx = 0; gx < GRID_W; gx++) {
-				const xm = gx > 0 ? gx - 1 : 0;
-				const xp = gx < GRID_W - 1 ? gx + 1 : GRID_W - 1;
-				this.smoothWetA[row + gx] =
-					this.wetness[row + xm] * 0.25 + this.wetness[row + gx] * 0.5 + this.wetness[row + xp] * 0.25;
-			}
-		}
-		for (let gy = 0; gy < GRID_H; gy++) {
-			const ym = (gy > 0 ? gy - 1 : 0) * GRID_W;
-			const yc = gy * GRID_W;
-			const yp = (gy < GRID_H - 1 ? gy + 1 : GRID_H - 1) * GRID_W;
-			for (let gx = 0; gx < GRID_W; gx++) {
-				this.smoothWetB[yc + gx] =
-					this.smoothWetA[ym + gx] * 0.25 + this.smoothWetA[yc + gx] * 0.5 + this.smoothWetA[yp + gx] * 0.25;
-			}
-		}
+		// Multi-pass separable Gaussian blur on BOTH wetness and cockle eliminates all
+		// grid-cell stair-stepping along curved cotton-rag and towel-wiped boundaries!
+		this.blurField(this.wetness, this.smoothWetA, this.smoothWetB, 2);
+		this.blurField(this.cockle, this.smoothCockleA, this.smoothCockleB, 3);
 
 		const sData = this.shadeImg.data;
 		const hData = this.sheenImg.data;
 
 		for (let gy = 0; gy < GRID_H; gy++) {
-			const ym = Math.max(0, gy - 1);
-			const yp = Math.min(GRID_H - 1, gy + 1);
 			// Gentle top-row optical feather so Retina upscaling never shows a hard boundary seam
-			const topEdgeFade = gy < 4 ? smoothstep(gy / 4) : 1;
+			const topEdgeFade = gy < 6 ? smoothstep(gy / 6) : 1;
+			const row = gy * GRID_W;
 			for (let gx = 0; gx < GRID_W; gx++) {
-				const xm = Math.max(0, gx - 1);
-				const xp = Math.min(GRID_W - 1, gx + 1);
-				const idx = gy * GRID_W + gx;
+				const idx = row + gx;
 				const p = idx * 4;
 
 				const w = this.smoothWetB[idx];
-				const c = this.cockle[idx];
+				const c = this.smoothCockleB[idx];
+				const maxWC = Math.max(w, c);
 
-				if (w <= 0.004 && c <= 0.004) {
+				if (maxWC <= 0.004) {
 					sData[p] = 255;
 					sData[p + 1] = 255;
 					sData[p + 2] = 255;
@@ -1363,23 +1384,24 @@ export class WaterSpillEngine {
 					continue;
 				}
 
-				const dhx = (this.heightField[gy * GRID_W + xp] - this.heightField[gy * GRID_W + xm]) * 2.85;
-				const dhy = (this.heightField[yp * GRID_W + gx] - this.heightField[ym * GRID_W + gx]) * 2.85;
+				// Pure analytical paper-wrinkle slope scaled by blurred cockle (zero cliff-derivative pixel spikes!)
+				const dhx = this.baseSlopeX[idx] * c;
+				const dhy = this.baseSlopeY[idx] * c;
 				const lightDot = -(dhx * 0.72 + dhy * 0.56);
 
 				const rag = this.fiberNoise[idx];
-				// Smooth edge ramp multiplied directly into darkening so RGB glides cleanly to pure white (255)
-				// before alpha reaches 0 — completely eliminating multiply-canvas edge stair-stepping!
-				const edgeMask = smoothstep(Math.max(w, c) / 0.28) * topEdgeFade;
+				// Darkening ramps smoothly from 0 starting AFTER alpha hits 255 so multiply-blend
+				// interpolation NEVER produces premultiplied edge stair-stepping!
+				const edgeMask = smoothstep((maxWC - 0.045) / 0.28) * topEdgeFade;
 				const dampCore = smoothstep(w / 0.76) * (0.14 + rag * 0.05);
-				const tideBand = Math.exp(-Math.pow((w - 0.28) / 0.14, 2)) * (0.095 + rag * 0.05) * smoothstep(w / 0.22);
-				const valleyShade = lightDot < 0 ? Math.min(0.3, -lightDot * 0.34) * c : 0;
-				const totalDarken = Math.min(0.45, (dampCore + tideBand + valleyShade) * edgeMask);
+				const tideBand = Math.exp(-Math.pow((w - 0.3) / 0.17, 2)) * (0.092 + rag * 0.045) * smoothstep(w / 0.22);
+				const valleyShade = lightDot < 0 ? Math.min(0.28, -lightDot * 0.34) * c : 0;
+				const totalDarken = Math.min(0.44, (dampCore + tideBand + valleyShade) * edgeMask);
 
 				sData[p] = Math.round(255 * (1 - totalDarken * 0.94));
 				sData[p + 1] = Math.round(255 * (1 - totalDarken * 0.99));
 				sData[p + 2] = Math.round(255 * (1 - totalDarken * 1.12));
-				sData[p + 3] = Math.round(Math.min(255, smoothstep(Math.max(w, c) / 0.08) * topEdgeFade * 255));
+				sData[p + 3] = Math.round(Math.min(255, smoothstep((maxWC - 0.004) / 0.042) * topEdgeFade * 255));
 
 				const ridgeSpec = lightDot > 0.05 ? Math.min(1, (lightDot - 0.05) * 0.48) * c : 0;
 				const glossAlpha =
