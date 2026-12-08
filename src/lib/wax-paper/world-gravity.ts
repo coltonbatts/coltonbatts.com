@@ -296,6 +296,125 @@ export class WorldGravityGeometry {
 		return best;
 	}
 
+	/**
+	 * Select the most physically believable rigging anchor above `(targetX, fromY)` for
+	 * Phase 3 Verlet rappelling.
+	 * - Gives a natural preference to the rusted steel wall nail (`[data-wax-nail]`) if it
+	 *   sits cleanly above the target within ~90px horizontally.
+	 * - When standing on a walkable ledge (`fromLedge`), allows planting a piton directly on
+	 *   that ledge lip right above `targetX` (clamped inside `[left + 8, right - 8]`) so the
+	 *   climbing line drops straight down the wall instead of an awkward 60° diagonal zip-line.
+	 */
+	public findBestRappelAnchor(
+		targetX: number,
+		fromY: number,
+		fromLedge: WorldLedge | null
+	): WorldAnchor {
+		this.ensureFresh();
+
+		const docW = this.lastDocW || Math.max(320, document.documentElement.clientWidth || window.innerWidth);
+		const safeMinX = 12;
+		const safeMaxX = docW - 12;
+
+		let bestAnchor: WorldAnchor | null = null;
+		let bestScore = Infinity;
+
+		// 1. Evaluate direct ledge-lip anchor on `fromLedge` right above `targetX`
+		if (fromLedge) {
+			const span = fromLedge.right - fromLedge.left;
+			const pad = Math.min(8, Math.max(0, span * 0.25));
+			const clampedX = Math.max(fromLedge.left + pad, Math.min(fromLedge.right - pad, targetX));
+			const dx = Math.abs(clampedX - targetX);
+			const anchorKind: WorldAnchorKind =
+				fromLedge.kind === 'header_lip'
+					? 'header_lip'
+					: fromLedge.kind === 'photo_top' || fromLedge.kind === 'photo_bottom'
+						? 'photo_corner'
+						: 'hairline_edge';
+
+			bestAnchor = {
+				id: `lip_${fromLedge.id}_${Math.round(clampedX)}`,
+				kind: anchorKind,
+				x: clampedX,
+				y: fromLedge.y,
+				ledgeId: fromLedge.id,
+			};
+			bestScore = dx * 0.95;
+		}
+
+		// 2. Check existing architectural rigging anchors (giving a bonus to the rusted wall nail!)
+		for (const anchor of this.combinedAnchors) {
+			if (anchor.y > fromY + 14) continue;
+			if (anchor.y < fromY - 220) continue;
+
+			const dx = Math.abs(anchor.x - targetX);
+			const dy = Math.abs(anchor.y - fromY);
+
+			if (anchor.kind === 'wall_nail') {
+				if (dx <= 92 && dy <= 140) {
+					// Clove-hitch bonus for the iconic rusted steel wall nail
+					const score = dx * 0.55 + dy * 0.18 - 32;
+					if (score < bestScore) {
+						bestScore = score;
+						bestAnchor = anchor;
+					}
+				}
+				continue;
+			}
+
+			if (dx <= 68 && dy <= 42) {
+				const score = dx * 0.9 + dy * 0.45 - 6;
+				if (score < bestScore) {
+					bestScore = score;
+					bestAnchor = anchor;
+				}
+			}
+		}
+
+		if (bestAnchor) {
+			return bestAnchor;
+		}
+
+		// 3. Fallback: pick the closest ledge above `fromY` or plant a clean wall piton
+		let fallbackLedge: WorldLedge | null = null;
+		let fallbackScore = Infinity;
+		for (const ledge of this.combinedLedges) {
+			if (ledge.y > fromY + 12) continue;
+			const pad = Math.min(8, Math.max(0, (ledge.right - ledge.left) * 0.25));
+			const cx = Math.max(ledge.left + pad, Math.min(ledge.right - pad, targetX));
+			const score = Math.abs(fromY - ledge.y) * 0.7 + Math.abs(cx - targetX) * 1.1;
+			if (score < fallbackScore) {
+				fallbackScore = score;
+				fallbackLedge = ledge;
+			}
+		}
+
+		if (fallbackLedge) {
+			const pad = Math.min(8, Math.max(0, (fallbackLedge.right - fallbackLedge.left) * 0.25));
+			const cx = Math.max(fallbackLedge.left + pad, Math.min(fallbackLedge.right - pad, targetX));
+			return {
+				id: `lip_${fallbackLedge.id}_${Math.round(cx)}`,
+				kind:
+					fallbackLedge.kind === 'header_lip'
+						? 'header_lip'
+						: fallbackLedge.kind === 'photo_top' || fallbackLedge.kind === 'photo_bottom'
+							? 'photo_corner'
+							: 'hairline_edge',
+				x: cx,
+				y: fallbackLedge.y,
+				ledgeId: fallbackLedge.id,
+			};
+		}
+
+		const clampedX = Math.max(safeMinX, Math.min(safeMaxX, targetX));
+		return {
+			id: `wall_piton_${Math.round(clampedX)}_${Math.round(fromY)}`,
+			kind: 'hairline_edge',
+			x: clampedX,
+			y: Math.max(48, fromY),
+		};
+	}
+
 	public destroy(): void {
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('resize', this.handleResize);

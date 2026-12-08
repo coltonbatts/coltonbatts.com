@@ -1554,22 +1554,40 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			pour: waterSheenCanvas.dataset.waterPour || '',
 		};
 
+		let caretakersRef: GalleryCaretakers | null = null;
+		const wetMainEl = document.getElementById('main');
+		const wetTargetEls = Array.from(
+			document.querySelectorAll<HTMLElement>('.lux-hero__plate-btn, .lux-print__trigger, .lux-hero__statement')
+		);
+		let isPaperWetClassOn = false;
+
 		const waterEngine = new WaterSpillEngine(
 			waterShadeCanvas,
 			waterSheenCanvas,
 			waterAssetUrls,
 			(wetness01) => {
 				if (wetness01 > 0.01) {
-					document.body.classList.add('is-paper-wet');
-					document.body.style.setProperty('--paper-wet', wetness01.toFixed(3));
-				} else {
-					document.body.classList.remove('is-paper-wet');
-					document.body.style.removeProperty('--paper-wet');
+					if (!isPaperWetClassOn) {
+						isPaperWetClassOn = true;
+						wetMainEl?.classList.add('is-paper-wet');
+					}
+					const val = wetness01.toFixed(2);
+					for (const el of wetTargetEls) {
+						el.style.setProperty('--paper-wet', val);
+					}
+				} else if (isPaperWetClassOn) {
+					isPaperWetClassOn = false;
+					wetMainEl?.classList.remove('is-paper-wet');
+					for (const el of wetTargetEls) {
+						el.style.removeProperty('--paper-wet');
+					}
 				}
 			},
 			(clientX, clientY, vx, vy) => {
 				// Splashing water waves lightly jostle a couple monograph words askew
 				typeEngine.impactAt(clientX, clientY, vx, vy, 30);
+				// And push any rappelling caretaker into a genuine Verlet pendulum swing!
+				caretakersRef?.applyExternalImpulse(clientX, clientY, vx, vy);
 			}
 		);
 
@@ -1627,8 +1645,18 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				onLandingThud(impactSpeed) {
 					foley.playLandingThud(impactSpeed);
 				},
+				onPitonClip() {
+					foley.playPitonClip();
+				},
+				onRopeZip(speed01) {
+					foley.playRopeZip(speed01);
+				},
+				onRopeWhip() {
+					foley.playRopeWhip();
+				},
 			},
 		});
+		caretakersRef = caretakers;
 
 		function scheduleAutonomousCaretakers(delayMs = 4200) {
 			if (idleCaretakerTimer !== null) {

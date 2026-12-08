@@ -4,7 +4,13 @@ import type { KnockableTypeEngine } from './knockable-type';
 import type { CleanableDripPath, PigmentMeltEngine } from './pigment-melt';
 import type { WaterSpillEngine } from './water-spill';
 import {
+	RappelRig,
+	drawRappelHarness,
+	renderRappelRig,
+} from './rappel-rig';
+import {
 	WorldGravityGeometry,
+	type WorldAnchor,
 	type WorldLedge,
 	type WorldLedgeMaterial,
 } from './world-gravity';
@@ -80,6 +86,9 @@ export interface CaretakerCallbacks {
 	onMopTick?: () => void;
 	onFootstep?: (material: WorldLedgeMaterial) => void;
 	onLandingThud?: (impactSpeed: number) => void;
+	onPitonClip?: () => void;
+	onRopeZip?: (speed01: number) => void;
+	onRopeWhip?: () => void;
 	onComplete?: () => void;
 }
 
@@ -172,7 +181,10 @@ type LocomotionState =
 	| 'crouch_jump'
 	| 'airborne'
 	| 'ledge_working'
+	| 'rappelling'
 	| 'wall_transit';
+
+type RappelMode = 'descend_to_ledge' | 'mid_wall_work' | 'ascend_to_anchor';
 
 type VerticalTransitDirection = 'down' | 'up' | 'lateral';
 
@@ -201,9 +213,14 @@ interface PrintPortal {
 	tiltSide: number;
 	activeCount: number;
 	liftedSoundPlayed: boolean;
+	baseLeft: number;
+	baseTop: number;
+	baseBottom: number;
+	baseWidth: number;
+	baseHeight: number;
 }
 
-interface Wardrobe {
+interface WardrobeBase {
 	coat: string;
 	coatLight: string;
 	coatShade: string;
@@ -218,6 +235,15 @@ interface Wardrobe {
 	hairStyle: 'cropped' | 'bun' | 'tousled';
 	hasApron: boolean;
 	carryingCloth: boolean;
+}
+
+interface Wardrobe extends WardrobeBase {
+	backSleeveLight: string;
+	backSleeveMid: string;
+	backSleeveDark: string;
+	backLegLight: string;
+	backLegDark: string;
+	neckShade: string;
 }
 
 interface Vec2 {
@@ -315,6 +341,13 @@ interface CaretakerAgent {
 	lastWaypointKey: string;
 	ridingCrayonId: string | null;
 
+	// Phase 3 Real-Physics Verlet Rappelling State
+	rappelRig: RappelRig | null;
+	rappelMode: RappelMode | null;
+	rappelTargetLedgeId: string | null;
+	rappelTimer: number;
+	rappelStepPhase: number;
+
 	// Gravity-driven 3-node mini Verlet cloth tail (world/document coordinates)
 	clothTail: [VerletClothNode, VerletClothNode, VerletClothNode];
 	clothTailInit: boolean;
@@ -328,12 +361,14 @@ const MAX_REACH_UP = 54;
 const MAX_REACH_DOWN = 26;
 const MAX_UPWARD_HOP_HEIGHT = 68;
 const MAX_GAP_LEAP_DIST = 148;
+const RAPPEL_DROP_THRESHOLD = 95;
+const RAPPEL_SWING_REACH_X = 92;
 
 // Warm upper-left museum skylight & cool-umber studio shadow anchors
 const WARM_SKYLIGHT = { r: 255, g: 250, b: 238 };
 const COOL_UMBER_SHADOW = { r: 40, g: 34, b: 28 };
 
-const WARDROBES: readonly Wardrobe[] = [
+const WARDROBE_BASES: readonly WardrobeBase[] = [
 	{
 		coat: '#EAE5DA',
 		coatLight: '#F7F4EC',
@@ -384,6 +419,17 @@ const WARDROBES: readonly Wardrobe[] = [
 	},
 ];
 
+// Precompute all directional limb/neck shaded colors once at module init (zero per-frame parseHexRgb/mixRgb churn)
+const WARDROBES: readonly Wardrobe[] = WARDROBE_BASES.map((w) => ({
+	...w,
+	backSleeveLight: mixRgb(parseHexRgb(w.coat), COOL_UMBER_SHADOW, 0.22),
+	backSleeveMid: mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.18),
+	backSleeveDark: mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.42),
+	backLegLight: mixRgb(parseHexRgb(w.trousersBack), WARM_SKYLIGHT, 0.14),
+	backLegDark: '#0C0B0A',
+	neckShade: mixRgb(parseHexRgb(w.skinShade), COOL_UMBER_SHADOW, 0.35),
+}));
+
 /**
  * Miniature articulated Preiser-scale gallery preparators grounded in real vertical
  * gallery-wall gravity. They walk strictly along live DOM ledges (mounted photograph
@@ -411,6 +457,7 @@ export class GalleryCaretakers {
 	private reducedMotion: boolean;
 	private portals: PrintPortal[] = [];
 	private agents: CaretakerAgent[] = [];
+	private recoilingRigs: Array<{ rig: RappelRig; scale: number }> = [];
 	private footprints: DampFootprint[] = [];
 	private wringFlecks: WringFleck[] = [];
 	private pendingResidues: ResidueSpot[] = [];
@@ -459,6 +506,11 @@ export class GalleryCaretakers {
 					tiltSide: 1,
 					activeCount: 0,
 					liftedSoundPlayed: false,
+					baseLeft: 0,
+					baseTop: 0,
+					baseBottom: 0,
+					baseWidth: 0,
+					baseHeight: 0,
 				};
 			})
 			.filter((p): p is PrintPortal => p !== null);
@@ -488,6 +540,33 @@ export class GalleryCaretakers {
 	/** Expose WorldGravityGeometry for Phase 3/4 rigging & inspection */
 	public getWorldGravity(): WorldGravityGeometry {
 		return this.worldGravity;
+	}
+
+	/**
+	 * Cross-system physical impulse hook (e.g. from WaterSpillEngine splash impacts).
+	 * If a Wash water cascade hits a rappelling caretaker, they brace and get pushed
+	 * into a genuine Verlet pendulum swing on their climbing line!
+	 */
+	public applyExternalImpulse(clientX: number, clientY: number, vx: number, vy: number): void {
+		if (!this.active || this.reducedMotion) return;
+		const docX = clientX + window.scrollX;
+		const docY = clientY + window.scrollY;
+
+		for (const a of this.agents) {
+			if (a.phase === 'done' || a.phaseTime < 0) continue;
+			const dx = a.x - docX;
+			const dy = a.y - 14 * a.scale - docY;
+			const dist = Math.hypot(dx, dy);
+			if (dist > 175) continue;
+
+			const falloff = Math.max(0.25, 1 - dist / 175);
+			if (a.locoState === 'rappelling' && a.rappelRig) {
+				const pushDir = Math.abs(vx) > 25 ? Math.sign(vx) : dx >= 0 ? 1 : -1;
+				const impX = (vx * 1.15 + pushDir * 165) * falloff;
+				const impY = Math.min(180, Math.max(-40, vy * 0.45)) * falloff;
+				a.rappelRig.applyImpulse(impX, impY, true);
+			}
+		}
 	}
 
 	/**
@@ -531,8 +610,9 @@ export class GalleryCaretakers {
 			this.residueTimer = null;
 		}
 
-		// Lazily refresh live DOM ledges & rigging anchors right as cleanup begins (0% idle CPU)
+		// Lazily refresh live DOM ledges, portal rects & rigging anchors right as cleanup begins (0% idle CPU)
 		this.worldGravity.refresh();
+		this.refreshPortalRects();
 
 		this.isAutonomousRun = autonomous;
 		if (!autonomous) {
@@ -661,6 +741,7 @@ export class GalleryCaretakers {
 	private startResidueInspectorWave(): void {
 		if (this.active || this.reducedMotion) return;
 		this.worldGravity.refresh();
+		this.refreshPortalRects();
 
 		const spots = this.pendingResidues.splice(0, this.pendingResidues.length);
 		const jobs: HelperJob[] = spots.map((s) => ({
@@ -777,11 +858,10 @@ export class GalleryCaretakers {
 			let marginSide: -1 | 1 = centroidX < docW * 0.5 ? -1 : 1;
 
 			if (portal) {
-				const rect = portal.el.getBoundingClientRect();
-				const docLeft = rect.left + window.scrollX;
-				const docBottom = rect.bottom + window.scrollY;
-				const cornerBias = centroidX >= docLeft + rect.width * 0.5 ? 0.72 + (i % 2) * 0.09 : 0.28 - (i % 2) * 0.07;
-				homeX = docLeft + rect.width * Math.max(0.16, Math.min(0.84, cornerBias));
+				const docLeft = portal.baseLeft;
+				const docBottom = portal.baseBottom;
+				const cornerBias = centroidX >= docLeft + portal.baseWidth * 0.5 ? 0.72 + (i % 2) * 0.09 : 0.28 - (i % 2) * 0.07;
+				homeX = docLeft + portal.baseWidth * Math.max(0.16, Math.min(0.84, cornerBias));
 				homeY = docBottom;
 				portal.activeCount++;
 				portal.liftTarget = 1;
@@ -792,7 +872,7 @@ export class GalleryCaretakers {
 						kind: 'photo_bottom',
 						y: homeY,
 						left: Math.max(8, docLeft),
-						right: Math.min(docW - 8, docLeft + rect.width),
+						right: Math.min(docW - 8, docLeft + portal.baseWidth),
 						material: 'photo_frame',
 					};
 			} else {
@@ -899,6 +979,12 @@ export class GalleryCaretakers {
 				lastWaypointKey: '',
 				ridingCrayonId: null,
 
+				rappelRig: null,
+				rappelMode: null,
+				rappelTargetLedgeId: null,
+				rappelTimer: 0,
+				rappelStepPhase: initStride,
+
 				clothTail: [
 					{ x: homeX, y: startY - 14, px: homeX, py: startY - 14 },
 					{ x: homeX, y: startY - 11, px: homeX, py: startY - 11 },
@@ -957,6 +1043,7 @@ export class GalleryCaretakers {
 		this.pendingResidues = [];
 		this.footprints = [];
 		this.wringFlecks = [];
+		this.recoilingRigs = [];
 		this.resetAllPortalsImmediate();
 		this.agents = [];
 		this.active = false;
@@ -978,6 +1065,7 @@ export class GalleryCaretakers {
 		this.resetAllPortalsImmediate();
 		this.stopLoop();
 		this.agents = [];
+		this.recoilingRigs = [];
 		this.footprints = [];
 		this.wringFlecks = [];
 		this.active = false;
@@ -1366,20 +1454,30 @@ export class GalleryCaretakers {
 		return total + Math.hypot(homeX - cx, homeY - cy) * 0.5;
 	}
 
-	private findNearestCleanPortal(docX: number, docY: number): PrintPortal | null {
+	private refreshPortalRects(): void {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
+		for (const p of this.portals) {
+			const r = p.el.getBoundingClientRect();
+			p.baseLeft = r.left + sx;
+			p.baseTop = r.top + sy;
+			p.baseBottom = r.bottom + sy;
+			p.baseWidth = r.width;
+			p.baseHeight = r.height;
+		}
+	}
+
+	private findNearestCleanPortal(docX: number, docY: number): PrintPortal | null {
 		const stageCx = this.waxEngine.getStageCenterX();
 		let best: PrintPortal | null = null;
 		let bestDist = Infinity;
 
 		for (const p of this.portals) {
-			const r = p.el.getBoundingClientRect();
-			if (r.width <= 0 || r.height <= 0) continue;
-			const left = r.left + sx;
-			const top = r.top + sy;
-			const right = r.right + sx;
-			const bottom = r.bottom + sy;
+			if (p.baseWidth <= 0 || p.baseHeight <= 0) continue;
+			const left = p.baseLeft;
+			const top = p.baseTop;
+			const right = p.baseLeft + p.baseWidth;
+			const bottom = p.baseBottom;
 
 			if (this.waxEngine.hasMarksInRect(left, top, right, bottom, 16)) continue;
 			if (this.pigmentMelt?.hasDripsInRect(left, top, right, bottom, 16)) continue;
@@ -1393,7 +1491,7 @@ export class GalleryCaretakers {
 			}
 			if (hasResidueOnPrint) continue;
 
-			const px = left + r.width * 0.5;
+			const px = left + p.baseWidth * 0.5;
 			const py = bottom;
 			const dist = Math.hypot(docX - px, docY - py);
 			if (dist < bestDist) {
@@ -1407,13 +1505,14 @@ export class GalleryCaretakers {
 	private handleResize = (): void => {
 		this.worldGravity.invalidate();
 		if (!this.active) return;
+		this.refreshPortalRects();
 		this.configureCanvas();
 	};
 
 	private configureCanvas(): void {
 		const w = document.documentElement.clientWidth || window.innerWidth;
 		const h = window.innerHeight;
-		const dpr = Math.min(window.devicePixelRatio || 1, 3);
+		const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
 		if (w === this.viewW && h === this.viewH && dpr === this.dpr) return;
 		this.viewW = w;
 		this.viewH = h;
@@ -1467,10 +1566,24 @@ export class GalleryCaretakers {
 			fl.y += fl.vy * dt;
 		}
 
+		for (let i = this.recoilingRigs.length - 1; i >= 0; i--) {
+			const rec = this.recoilingRigs[i];
+			rec.rig.step(dt, rec.rig.harnessNode.x, rec.rig.harnessNode.y, 0);
+			if (rec.rig.state === 'done') {
+				this.recoilingRigs.splice(i, 1);
+			}
+		}
+
 		this.render();
 
 		const anyPortalLifted = this.portals.some((p) => p.liftCurrent > 0.008 || p.liftTarget > 0);
-		if (!anyAgentAlive && !anyPortalLifted && this.footprints.length === 0 && this.wringFlecks.length === 0) {
+		if (
+			!anyAgentAlive &&
+			!anyPortalLifted &&
+			this.footprints.length === 0 &&
+			this.wringFlecks.length === 0 &&
+			this.recoilingRigs.length === 0
+		) {
 			this.resetAllPortalsImmediate();
 			this.agents = [];
 			this.active = false;
@@ -1956,16 +2069,303 @@ export class GalleryCaretakers {
 	}
 
 	/**
-	 * PHASE 3 & PHASE 4 VERTICAL-TRANSIT ADAPTER (ISOLATED HOOK)
-	 * ----------------------------------------------------------
-	 * All out-of-reach vertical transitions (marks strictly in blank mid-wall space beyond
-	 * ledge reach, or climbing up to a high ledge/portal above jump height) route strictly
-	 * through this adapter:
-	 *   - Phase 3 replaces `direction === 'down'` with Verlet Rappelling Down anchored to
-	 *     `this.worldGravity.getAnchors()` (photo corners, header lip, wall nail).
-	 *   - Phase 4 replaces `direction === 'up'` with Propping & Climbing a Ladder Up from
-	 *     the grounded ledge/floor below.
+	 * PHASE 3 VERLET RAPPELLING & PHASE 4 VERTICAL-TRANSIT ADAPTER
+	 * ------------------------------------------------------------
+	 * - `direction === 'down'` initiates a real-physics Verlet climbing line anchored
+	 *   cleanly via `worldGravity.findBestRappelAnchor(...)`.
+	 * - `direction === 'up'` stays routed cleanly through the existing `wall_transit`
+	 *   slot reserved for Phase 4 (Propping & Climbing a Ladder Up).
 	 */
+	private startRappel(
+		a: CaretakerAgent,
+		anchor: WorldAnchor,
+		mode: RappelMode,
+		targetLedgeId: string | null,
+		initialGoalX: number
+	): void {
+		// Release any prior rig cleanly
+		if (a.rappelRig) {
+			this.releaseRappelRig(a);
+		}
+		if (Math.abs(initialGoalX - a.x) > 4) {
+			a.facing = initialGoalX >= a.x ? 1 : -1;
+		}
+		const startHarnessX = a.x;
+		const startHarnessY = Math.max(anchor.y + 8, a.y - 14.5 * a.scale);
+
+		a.rappelRig = new RappelRig({
+			anchor,
+			startX: startHarnessX,
+			startY: startHarnessY,
+			facing: a.facing,
+			nodeCount: 12,
+		});
+		a.rappelMode = mode;
+		a.rappelTargetLedgeId = targetLedgeId;
+		a.rappelTimer = 0;
+		a.rappelStepPhase = a.stridePhase;
+		a.locoState = 'rappelling';
+		a.currentLedgeId = null;
+		a.ridingCrayonId = null;
+		a.transitPlan = null;
+		a.isWalking = false;
+		a.isScrubbing = false;
+		a.isMopping = false;
+		a.hasActiveReachTarget = false;
+		this.callbacks?.onPitonClip?.();
+	}
+
+	/**
+	 * Snap the piton/hitch free and hand the released climbing line off to `recoilingRigs`
+	 * so its crisp 0.24s whip-release plays independently while the caretaker walks on.
+	 */
+	private releaseRappelRig(a: CaretakerAgent): void {
+		const rig = a.rappelRig;
+		if (!rig) return;
+		rig.beginRecoil(a.x, a.y - 14 * a.scale);
+		this.recoilingRigs.push({ rig, scale: a.scale });
+		a.rappelRig = null;
+		a.rappelMode = null;
+		a.rappelTargetLedgeId = null;
+		a.rappelTimer = 0;
+		this.callbacks?.onRopeWhip?.();
+	}
+
+	/**
+	 * Step an active Phase 3 Verlet rappel:
+	 * - Keeps dynamic anchors (header lip / wall nail) synced on scroll
+	 * - Smoothly pays out rope on descent (`descend_to_ledge`), swings laterally on the
+	 *   Verlet pendulum during mid-wall scrubbing (`mid_wall_work`), or reels back up to
+	 *   the anchor ledge (`ascend_to_anchor`)
+	 * - Lands cleanly on lower ledges/floor with whip-release recoil and zero stuck states.
+	 */
+	private stepRappelState(
+		a: CaretakerAgent,
+		targetX: number,
+		targetY: number,
+		dt: number,
+		moveSpeed: number,
+		allowReachWork: boolean
+	): boolean {
+		const rig = a.rappelRig;
+		if (!rig) {
+			a.locoState = 'airborne';
+			a.vx = 0;
+			a.vy = 0;
+			return false;
+		}
+
+		a.rappelTimer += dt;
+		rig.facing = a.facing;
+
+		// Keep dynamic anchors synced if user scrolls mid-rappel
+		if (rig.anchor.kind === 'wall_nail') {
+			const nail = this.worldGravity.getAnchors().find((anc) => anc.kind === 'wall_nail');
+			if (nail) {
+				rig.updateAnchorPosition(nail.x, nail.y);
+			}
+		} else if (rig.anchor.ledgeId) {
+			const ancLedge = this.worldGravity.getLedgeById(rig.anchor.ledgeId);
+			if (ancLedge) {
+				const clampedAncX = Math.max(ancLedge.left + 8, Math.min(ancLedge.right - 8, rig.anchor.x));
+				rig.updateAnchorPosition(clampedAncX, ancLedge.y);
+			}
+		}
+
+		// Safety failsafe against extreme resize/scroll quirks so no agent can EVER stall mid-rappel
+		if (a.rappelTimer > 7.5) {
+			const below = this.worldGravity.findLedgeBelow(a.x, a.y - 6, 900) ?? this.worldGravity.getFloorLedge();
+			a.x = Math.max(below.left + 8, Math.min(below.right - 8, a.x));
+			a.y = below.y;
+			a.locoState = 'grounded';
+			a.currentLedgeId = below.id;
+			a.currentLedgeY = below.y;
+			a.currentLedgeMaterial = below.material;
+			a.heightOffSurface = 0;
+			a.landingSquash = 0.3;
+			this.releaseRappelRig(a);
+			return false;
+		}
+
+		const harnessOffset = 14.5 * a.scale;
+
+		// Helper to land cleanly onto a lower ledge and whip-release the climbing line
+		const landOnLedge = (ledge: WorldLedge): void => {
+			a.x = Math.max(ledge.left + 6, Math.min(ledge.right - 6, a.x));
+			a.y = ledge.y;
+			a.vx = 0;
+			a.vy = 0;
+			a.locoState = 'grounded';
+			a.currentLedgeId = ledge.id;
+			a.currentLedgeY = ledge.y;
+			a.currentLedgeMaterial = ledge.material;
+			a.heightOffSurface = 0;
+			a.landingSquash = 0.36;
+			a.isWalking = false;
+			a.isScrubbing = false;
+			a.isMopping = false;
+			this.callbacks?.onLandingThud?.(220);
+			this.releaseRappelRig(a);
+		};
+
+		// Decide desired harness target based on current rappelMode
+		let desiredHarnessX = rig.anchor.x;
+		let desiredHarnessY = rig.anchor.y + 40;
+		let destLedge: WorldLedge | null = null;
+
+		if (a.rappelMode === 'descend_to_ledge') {
+			destLedge =
+				this.worldGravity.getLedgeById(a.rappelTargetLedgeId) ??
+				this.worldGravity.findLedgeBelow(a.x, a.y - 4, 900) ??
+				this.worldGravity.getFloorLedge();
+			const clampedLandX = Math.max(destLedge.left + 10, Math.min(destLedge.right - 10, targetX));
+			// Clamp horizontal pull while descending so the rope stays natural and vertical
+			desiredHarnessX =
+				rig.anchor.x + Math.max(-RAPPEL_SWING_REACH_X, Math.min(RAPPEL_SWING_REACH_X, clampedLandX - rig.anchor.x));
+			desiredHarnessY = Math.max(rig.anchor.y + 12, destLedge.y - harnessOffset + 4);
+		} else if (a.rappelMode === 'ascend_to_anchor') {
+			if (rig.state !== 'ascending' && rig.state !== 'anchoring') {
+				rig.beginAscend();
+			}
+			desiredHarnessX = rig.anchor.x;
+			desiredHarnessY = rig.anchor.y + 10;
+		} else {
+			// 'mid_wall_work': check if target is still cleanly reachable on this rope!
+			const horizFromAnchor = Math.abs(targetX - rig.anchor.x);
+			const targetAboveAnchor = targetY < rig.anchor.y + 6;
+
+			if (targetAboveAnchor) {
+				// Target or return home is back up on the anchor ledge -> smoothly jumar/ascend up the line!
+				a.rappelMode = 'ascend_to_anchor';
+				rig.beginAscend();
+				desiredHarnessX = rig.anchor.x;
+				desiredHarnessY = rig.anchor.y + 10;
+			} else if (!allowReachWork || horizFromAnchor > RAPPEL_SWING_REACH_X + 8) {
+				// Next target is far laterally or we're heading home below -> rappel down to the ledge below & release!
+				const below = this.worldGravity.findLedgeBelow(a.x, a.y - 4, 900);
+				if (below && (targetY >= a.y - 24 || !allowReachWork)) {
+					a.rappelMode = 'descend_to_ledge';
+					a.rappelTargetLedgeId = below.id;
+					destLedge = below;
+					desiredHarnessX = rig.anchor.x + Math.max(-55, Math.min(55, targetX - rig.anchor.x));
+					desiredHarnessY = Math.max(rig.anchor.y + 12, below.y - harnessOffset + 4);
+				} else {
+					a.rappelMode = 'ascend_to_anchor';
+					rig.beginAscend();
+					desiredHarnessX = rig.anchor.x;
+					desiredHarnessY = rig.anchor.y + 10;
+				}
+			} else {
+				// Target is below anchor & within lateral pendulum swing reach -> kick off wall and swing to it!
+				const approachDir = Math.abs(targetX - a.x) > 5 ? (targetX >= a.x ? 1 : -1) : a.facing;
+				if (Math.abs(targetX - a.x) > 6) {
+					a.facing = approachDir;
+				}
+				desiredHarnessX = targetX - a.facing * 8.5 * a.scale;
+				desiredHarnessY = Math.max(rig.anchor.y + 10, targetY - 1.5 * a.scale);
+
+				// Subtle rhythmic lateral reaction impulse while scrubbing/mopping on the rope
+				if (a.isScrubbing || a.isMopping) {
+					rig.applyImpulse(Math.cos(a.scrubPhase) * 18 * dt * 60 * 0.25, 0, false);
+				}
+			}
+		}
+
+		// Step Verlet climbing line & pendulum physics
+		const stepRes = rig.step(dt, desiredHarnessX, desiredHarnessY, moveSpeed);
+
+		// Sync caretaker world coordinates from the live Verlet harness node
+		a.x = stepRes.harnessX;
+		a.y = stepRes.harnessY + harnessOffset;
+		a.isWalking = false;
+
+		// Rhythmic boot-bracing wall-step cadence while paying out or reeling in line
+		const vertRate = Math.max(stepRes.payoutSpeed, stepRes.reelSpeed);
+		if (vertRate > 24) {
+			a.rappelStepPhase += dt * Math.min(18, vertRate * 0.068);
+		}
+		if (stepRes.payoutSpeed > 45) {
+			this.callbacks?.onRopeZip?.(Math.min(1, stepRes.payoutSpeed / 280));
+		}
+
+		// Update heightOffSurface for shadow & spatial awareness
+		const surfaceBelow = this.worldGravity.findLedgeBelow(a.x, a.y - 2, 380);
+		a.heightOffSurface = surfaceBelow ? Math.max(0, surfaceBelow.y - a.y) : 140;
+
+		// Check completion for 'descend_to_ledge'
+		if (a.rappelMode === 'descend_to_ledge' && destLedge && rig.state !== 'anchoring') {
+			if (a.y >= destLedge.y - 2 || (Math.abs(destLedge.y - a.y) <= 6 && stepRes.payoutSpeed < 10)) {
+				landOnLedge(destLedge);
+				return false;
+			}
+		}
+
+		// Check completion for 'ascend_to_anchor'
+		if (a.rappelMode === 'ascend_to_anchor' && rig.state !== 'anchoring') {
+			if (rig.ropeLength <= 18 || a.y <= rig.anchor.y + harnessOffset + 8) {
+				const anchorLedge =
+					(rig.anchor.ledgeId ? this.worldGravity.getLedgeById(rig.anchor.ledgeId) : null) ??
+					this.worldGravity.findNearestLedgeAt(rig.anchor.x, rig.anchor.y, 32);
+				if (anchorLedge) {
+					a.x = Math.max(anchorLedge.left + 6, Math.min(anchorLedge.right - 6, rig.anchor.x));
+					a.y = anchorLedge.y;
+					a.locoState = 'grounded';
+					a.currentLedgeId = anchorLedge.id;
+					a.currentLedgeY = anchorLedge.y;
+					a.currentLedgeMaterial = anchorLedge.material;
+					a.heightOffSurface = 0;
+					this.releaseRappelRig(a);
+					return false;
+				}
+				// Anchored to wall nail without a direct ledge -> release & route cleanly
+				this.releaseRappelRig(a);
+				this.enterAirborne(a, 0, -60, null, null);
+				return false;
+			}
+		}
+
+		// Check arrival for 'mid_wall_work'
+		if (a.rappelMode === 'mid_wall_work' && rig.state !== 'anchoring' && allowReachWork) {
+			// If our boots touch a walkable ledge that can comfortably reach the work target, land & recoil!
+			const belowReach = this.worldGravity.findBestLedgeForTarget(
+				targetX,
+				targetY,
+				MAX_REACH_UP,
+				MAX_REACH_DOWN
+			);
+			if (
+				belowReach &&
+				belowReach.canReach &&
+				belowReach.ledge.id !== rig.anchor.ledgeId &&
+				Math.abs(belowReach.ledge.y - a.y) <= 10 &&
+				a.x >= belowReach.ledge.left - 4 &&
+				a.x <= belowReach.ledge.right + 4
+			) {
+				landOnLedge(belowReach.ledge);
+				a.locoState = 'ledge_working';
+				a.hasActiveReachTarget = true;
+				a.reachTargetX = targetX;
+				a.reachTargetY = targetY;
+				a.reachOffsetY = targetY - a.y;
+				return Math.abs(belowReach.standX - a.x) <= 18;
+			}
+
+			const handDist = Math.hypot(targetX - a.x, targetY - (a.y - 13.5 * a.scale));
+			if (handDist <= 23) {
+				a.hasActiveReachTarget = true;
+				a.reachTargetX = targetX;
+				a.reachTargetY = targetY;
+				a.reachOffsetY = targetY - a.y;
+				if (Math.abs(targetX - a.x) > 4) {
+					a.facing = targetX >= a.x ? 1 : -1;
+				}
+				return true;
+			}
+		}
+
+		return false;
+	}
+
 	private planVerticalTransit(
 		a: CaretakerAgent,
 		targetX: number,
@@ -1975,6 +2375,15 @@ export class GalleryCaretakers {
 		midWallWork: boolean,
 		allowLedgeSnap = true
 	): void {
+		// Phase 3: Route downward vertical transit into real-physics Verlet Rappelling!
+		if (direction === 'down' && allowLedgeSnap) {
+			const fromLedge = this.worldGravity.getLedgeById(a.currentLedgeId);
+			const anchor = this.worldGravity.findBestRappelAnchor(targetX, a.y, fromLedge);
+			const mode: RappelMode = targetLedgeId ? 'descend_to_ledge' : 'mid_wall_work';
+			this.startRappel(a, anchor, mode, targetLedgeId, targetX);
+			return;
+		}
+
 		const originLedgeId = a.currentLedgeId;
 		a.locoState = 'wall_transit';
 		a.currentLedgeId = null;
@@ -2172,9 +2581,17 @@ export class GalleryCaretakers {
 			return false;
 		}
 
+		// 1b. Complete or update active Phase 3 Verlet Rappel
+		if (a.locoState === 'rappelling') {
+			return this.stepRappelState(a, targetX, targetY, dt, moveSpeed, allowReachWork);
+		}
+
 		// Safety failsafe: if a single waypoint takes > 3.2s (or > 5.0s for return), route directly via wall_transit
 		const maxWaypointSec = allowReachWork ? 3.2 : 5.0;
 		if (a.waypointTimer > maxWaypointSec && !(a.locoState === 'wall_transit' && a.transitPlan && !a.transitPlan.allowLedgeSnap)) {
+			if (a.rappelRig) {
+				this.releaseRappelRig(a);
+			}
 			const approachDir = targetX >= a.x ? 1 : -1;
 			const dir: VerticalTransitDirection =
 				targetY > a.y + 8 ? 'down' : targetY < a.y - 8 ? 'up' : 'lateral';
@@ -2355,9 +2772,22 @@ export class GalleryCaretakers {
 			const destLedge = match.ledge;
 			const dy = destLedge.y - currentLedge.y;
 
-			// B1. GOING DOWN -> True ledge-to-ledge gravity drop!
+			// B1. GOING DOWN -> Tall drops (dy > 95px) anchor & Verlet rappel; short drops stay nimble hops!
 			if (dy > 8) {
 				const stepLedge = this.worldGravity.findNextStepDownLedge(currentLedge, match.standX, destLedge.y) ?? destLedge;
+				const stepDy = stepLedge.y - currentLedge.y;
+
+				if (stepDy > RAPPEL_DROP_THRESHOLD) {
+					const anchor = this.worldGravity.findBestRappelAnchor(match.standX, currentLedge.y, currentLedge);
+					const anchorWalkX = Math.max(ledgeMinX, Math.min(ledgeMaxX, anchor.x));
+					if (Math.abs(a.x - anchorWalkX) > 10) {
+						walkAlongCurrentLedge(anchorWalkX, moveSpeed);
+						return false;
+					}
+					this.startRappel(a, anchor, 'descend_to_ledge', stepLedge.id, match.standX);
+					return false;
+				}
+
 				const ovL = Math.max(ledgeMinX, stepLedge.left + 8);
 				const ovR = Math.min(ledgeMaxX, stepLedge.right - 8);
 
@@ -2437,9 +2867,20 @@ export class GalleryCaretakers {
 		// Case C: Target sits in blank mid-wall space beyond reach of any walkable ledge!
 		// Maximize real ledge walking & ledge-to-ledge gravity drops first, then invoke the Phase 3/4 adapter.
 		if (targetY > currentLedge.y + MAX_REACH_DOWN) {
-			// Can we drop down to a lower ledge that brings us closer to targetY first?
+			// Can we step down to an intermediate ledge that brings us closer to targetY first?
 			const stepLedge = this.worldGravity.findNextStepDownLedge(currentLedge, targetX, targetY);
-			if (stepLedge && stepLedge.y > currentLedge.y + 12) {
+			if (stepLedge && stepLedge.y > currentLedge.y + 12 && stepLedge.y < targetY - MAX_REACH_DOWN) {
+				const stepDy = stepLedge.y - currentLedge.y;
+				if (stepDy > RAPPEL_DROP_THRESHOLD) {
+					const anchor = this.worldGravity.findBestRappelAnchor(targetX, currentLedge.y, currentLedge);
+					const anchorWalkX = Math.max(ledgeMinX, Math.min(ledgeMaxX, anchor.x));
+					if (Math.abs(a.x - anchorWalkX) > 10) {
+						walkAlongCurrentLedge(anchorWalkX, moveSpeed);
+						return false;
+					}
+					this.startRappel(a, anchor, 'descend_to_ledge', stepLedge.id, targetX);
+					return false;
+				}
 				const ovL = Math.max(ledgeMinX, stepLedge.left + 8);
 				const ovR = Math.min(ledgeMaxX, stepLedge.right - 8);
 				const launchX =
@@ -2466,20 +2907,14 @@ export class GalleryCaretakers {
 				return false;
 			}
 
-			// Walk directly above the mid-wall mark along currentLedge, then enter Phase 3 Rappel Down slot!
-			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
+			// Walk directly above the mid-wall mark along currentLedge, then anchor & Verlet Rappel down!
+			const anchor = this.worldGravity.findBestRappelAnchor(targetX, currentLedge.y, currentLedge);
+			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, anchor.x));
 			if (Math.abs(a.x - alignX) > 12) {
 				walkAlongCurrentLedge(alignX, moveSpeed);
 				return false;
 			}
-			this.planVerticalTransit(
-				a,
-				allowReachWork ? targetX - a.facing * 9 : targetX,
-				allowReachWork ? targetY + 13 : targetY,
-				'down',
-				null,
-				allowReachWork
-			);
+			this.startRappel(a, anchor, 'mid_wall_work', null, targetX);
 			return false;
 		}
 
@@ -2588,8 +3023,7 @@ export class GalleryCaretakers {
 			}
 
 			if (a.portal) {
-				const r = a.portal.el.getBoundingClientRect();
-				a.homeY = r.bottom + window.scrollY;
+				a.homeY = a.portal.baseBottom;
 			}
 
 			a.phaseTime += dt;
@@ -2748,6 +3182,15 @@ export class GalleryCaretakers {
 					// If finishing a mid-wall job in open air, drop naturally under gravity onto the nearest ledge below!
 					if (a.locoState === 'wall_transit') {
 						this.dropToNearestLedgeIfFloating(a, a.homeX);
+					} else if (a.locoState === 'rappelling' && a.rappelRig) {
+						if (a.homeY <= a.rappelRig.anchor.y + 24) {
+							a.rappelMode = 'ascend_to_anchor';
+							a.rappelRig.beginAscend();
+						} else {
+							const below = this.worldGravity.findLedgeBelow(a.x, a.y - 4, 900);
+							a.rappelMode = 'descend_to_ledge';
+							a.rappelTargetLedgeId = below?.id ?? 'viewport_floor';
+						}
 					}
 
 					if (a.wantsAdmire) {
@@ -2870,6 +3313,22 @@ export class GalleryCaretakers {
 							const nextAnchor = nextJob ? this.getJobAnchor(nextJob) : { x: a.homeX, y: a.homeY };
 							if (Math.hypot(nextAnchor.x - a.x, nextAnchor.y - a.y) > 90) {
 								this.dropToNearestLedgeIfFloating(a, nextAnchor.x);
+							}
+						} else if (a.locoState === 'rappelling' && a.rappelRig) {
+							const nextAnchor = nextJob ? this.getJobAnchor(nextJob) : { x: a.homeX, y: a.homeY };
+							const withinSwing =
+								nextJob &&
+								Math.abs(nextAnchor.x - a.rappelRig.anchor.x) <= RAPPEL_SWING_REACH_X &&
+								nextAnchor.y >= a.rappelRig.anchor.y + 6;
+							if (!withinSwing) {
+								if (nextAnchor.y <= a.rappelRig.anchor.y + 18) {
+									a.rappelMode = 'ascend_to_anchor';
+									a.rappelRig.beginAscend();
+								} else {
+									const below = this.worldGravity.findLedgeBelow(a.x, a.y - 4, 900);
+									a.rappelMode = 'descend_to_ledge';
+									a.rappelTargetLedgeId = below?.id ?? 'viewport_floor';
+								}
 							}
 						}
 
@@ -3108,10 +3567,13 @@ export class GalleryCaretakers {
 
 			if (a.phase === 'admiring') {
 				this.stepBallisticState(a, dt);
+				if (a.locoState === 'rappelling' && a.rappelRig) {
+					this.stepRappelState(a, a.homeX, a.homeY, dt, a.walkSpeed, false);
+				}
 				a.isWalking = false;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				if (a.phaseTime >= 0.38 && a.locoState !== 'airborne') {
+				if (a.phaseTime >= 0.38 && a.locoState !== 'airborne' && a.locoState !== 'rappelling') {
 					a.phase = 'returning';
 					a.phaseTime = 0;
 					a.isWalking = true;
@@ -3149,6 +3611,9 @@ export class GalleryCaretakers {
 				);
 
 				if (arrived || Math.hypot(destX - a.x, destY - a.y) <= 16) {
+					if (a.rappelRig) {
+						this.releaseRappelRig(a);
+					}
 					a.phase = 'tucking';
 					a.phaseTime = 0;
 					a.locoState = 'grounded';
@@ -3234,6 +3699,11 @@ export class GalleryCaretakers {
 			ctx.fill();
 		}
 
+		// Transient recoiling climbing lines whipping cleanly away after landing
+		for (const rec of this.recoilingRigs) {
+			renderRappelRig(ctx, rec.rig, sx, sy, rec.scale);
+		}
+
 		const visible = this.agents
 			.filter((a) => a.phase !== 'done' && a.phaseTime >= 0)
 			.sort((a, b) => a.y - b.y);
@@ -3241,7 +3711,17 @@ export class GalleryCaretakers {
 		for (const a of visible) {
 			const cx = a.x - sx;
 			const cy = a.y - sy;
-			if (cx < -72 || cx > this.viewW + 72 || cy < -72 || cy > this.viewH + 72) continue;
+			if (cx < -72 || cx > this.viewW + 72 || cy < -72 || cy > this.viewH + 72) {
+				// Still render the climbing line if its anchor or upper rope is visible in the viewport
+				if (a.rappelRig && a.locoState === 'rappelling') {
+					renderRappelRig(ctx, a.rappelRig, sx, sy, a.scale);
+				}
+				continue;
+			}
+
+			if (a.rappelRig && a.locoState === 'rappelling') {
+				renderRappelRig(ctx, a.rappelRig, sx, sy, a.scale);
+			}
 
 			ctx.save();
 			if (
@@ -3251,8 +3731,7 @@ export class GalleryCaretakers {
 					a.phase === 'hopping_out' ||
 					a.phase === 'tucking')
 			) {
-				const rect = a.portal.el.getBoundingClientRect();
-				const clipTop = rect.bottom - 4;
+				const clipTop = a.portal.baseBottom - sy - a.portal.liftCurrent * 6.5 - 4;
 				ctx.beginPath();
 				ctx.rect(0, clipTop, this.viewW, Math.max(0, this.viewH - clipTop));
 				ctx.clip();
@@ -3278,8 +3757,16 @@ export class GalleryCaretakers {
 		const isWringing = a.wringTimer > 0;
 		const isCrouchJump = a.locoState === 'crouch_jump';
 		const isAirborne = a.locoState === 'airborne';
+		const isRappelling = a.locoState === 'rappelling';
 		const isWallTransit = a.locoState === 'wall_transit';
 		const isLedgeWorking = a.locoState === 'ledge_working' && a.hasActiveReachTarget;
+		const rig = a.rappelRig;
+		const rappelSwingAngle = isRappelling && rig ? rig.swingAngle : 0;
+		const rappelSwingAmt = isRappelling && rig
+			? Math.min(1, Math.abs(rig.swingAngle) * 2.2 + rig.swingSpeed / 160 + (rig.splashBraceTimer > 0 ? 0.5 : 0))
+			: 0;
+		const rappelPayingOut = isRappelling && rig ? rig.lastPayoutSpeed > 30 : false;
+		const rappelAscending = isRappelling && rig ? rig.state === 'ascending' : false;
 
 		// Anticipation crouch progress (0 -> 1) and landing knee-bend squash (1 -> 0)
 		const jumpCrouchP = isCrouchJump
@@ -3312,6 +3799,11 @@ export class GalleryCaretakers {
 		} else if (isAirborne) {
 			const airPitch = a.vy < -60 ? 0.22 : a.vy > 120 ? 0.08 : 0.16;
 			torsoAngle = airPitch * f;
+		} else if (isRappelling) {
+			// Unmistakable rappel lean: torso angled ~34-44° backward into the waist harness away from wall!
+			const baseLean = working ? -0.58 : rappelAscending ? -0.54 : -0.68;
+			const swingLean = Math.max(-0.24, Math.min(0.24, rappelSwingAngle * 0.55));
+			torsoAngle = baseLean * f + swingLean;
 		} else if (isWallTransit) {
 			torsoAngle = 0.1 * f;
 		} else if (isAdmiring) {
@@ -3328,14 +3820,15 @@ export class GalleryCaretakers {
 				emergeCrouch * 0.05 * f;
 		}
 
-		const hipY =
-			-15.6 +
-			totalCrouch * 0.68 -
-			walkBob -
-			tiptoeLift +
-			dtAlarm * 1.2 +
-			(isAirborne ? -1.4 : 0);
-		const hip: Vec2 = { x: 0, y: hipY };
+		const hipY = isRappelling
+			? -13.6 + Math.sin(a.rappelStepPhase * 2) * (rappelPayingOut || rappelAscending ? 0.55 : 0.1)
+			: -15.6 +
+				totalCrouch * 0.68 -
+				walkBob -
+				tiptoeLift +
+				dtAlarm * 1.2 +
+				(isAirborne ? -1.4 : 0);
+		const hip: Vec2 = { x: isRappelling ? -f * 2.4 : 0, y: hipY };
 
 		const torsoLen = 12.2 - totalCrouch * 0.12 + highReach01 * 0.9;
 		const shoulder: Vec2 = {
@@ -3350,6 +3843,9 @@ export class GalleryCaretakers {
 			headTilt = Math.sin((a.phaseTime / 0.38) * Math.PI * 2) * 0.22 * f;
 		} else if (isAirborne) {
 			headTilt = (a.vy > 90 ? 0.28 : -0.1) * f;
+		} else if (isRappelling) {
+			// Head counter-tilts forward toward the wall/work mark while body leans back into harness
+			headTilt = (working ? 0.54 : rappelAscending ? -0.25 : 0.44) * f;
 		} else if (highReach01 > 0.1) {
 			headTilt = -0.34 * highReach01 * f;
 		} else if (lowReach01 > 0.1) {
@@ -3394,6 +3890,35 @@ export class GalleryCaretakers {
 					foot,
 					footAngle: (isFront ? 0.22 : 0.34) * f * (1 - descending * 0.6),
 					grounded: 0,
+				};
+			}
+
+			if (isRappelling) {
+				// Wall-braced rappel stance: knees bent forward, boots braced flat against the vertical paper wall!
+				// Subtle alternating stepping while paying out/reeling in, or slight tuck/dangle during wide pendulum swings.
+				const isFront = phaseSign > 0;
+				const stepCycle = a.rappelStepPhase + (isFront ? 0 : Math.PI);
+				const movingVert = rappelPayingOut || rappelAscending;
+				const stepWave = movingVert ? Math.sin(stepCycle) : 0;
+				const stepLift = movingVert ? Math.max(0, Math.cos(stepCycle)) : 0;
+
+				// Wide pendulum swing lifts & tucks boots slightly off the paper wall
+				const swingTuck = Math.min(1, rappelSwingAmt);
+				const footWallX = f * (4.8 - swingTuck * 2.2 - stepLift * 1.4 + (isFront ? 0.9 : -0.6));
+				const footWallY = (isFront ? -2.2 : 0.4) + stepWave * 2.3 - swingTuck * 2.4;
+
+				const knee: Vec2 = {
+					x: hip.x + f * (5.2 - swingTuck * 1.1 + (isFront ? 0.8 : -0.5)),
+					y: hip.y + (footWallY - hip.y) * 0.36 - 1.4 - swingTuck * 1.3,
+				};
+				const foot: Vec2 = { x: footWallX, y: footWallY };
+				// Tilt sole to press flat against the vertical wall when braced, relax when swinging free
+				const footAngle = (-0.42 + swingTuck * 0.52) * f;
+				return {
+					knee,
+					foot,
+					footAngle,
+					grounded: Math.max(0, 0.82 * (1 - swingTuck * 0.85)),
 				};
 			}
 
@@ -3493,6 +4018,64 @@ export class GalleryCaretakers {
 			frontHand = { x: shoulder.x + f * 9.4, y: shoulder.y + 1.2 + liftArm };
 			backElbow = { x: shoulder.x - f * 4.2, y: shoulder.y + 1.6 + liftArm * 0.6 };
 			backHand = { x: shoulder.x - f * 8.2, y: shoulder.y + 0.6 + liftArm * 1.1 };
+		} else if (isRappelling) {
+			// Back hand firmly grips the belay/brake line near waist/hip (feeding rope out during descent)
+			const feedJitter = rappelPayingOut ? Math.sin(a.rappelStepPhase * 2.2) * 1.2 : 0;
+			const jumarReach = rappelAscending ? Math.sin(a.rappelStepPhase) * 2.2 : 0;
+			if (rappelAscending) {
+				// Both hands hauling/jumaring up the vertical climbing line above chest
+				backHand = { x: hip.x + f * 2.4, y: shoulder.y - 3.6 + jumarReach };
+				backElbow = { x: (shoulder.x + backHand.x) * 0.5 - f * 2.2, y: (shoulder.y + backHand.y) * 0.5 + 1.8 };
+			} else {
+				backHand = {
+					x: hip.x + f * 1.8 - f * feedJitter * 0.35,
+					y: hip.y - 1.2 + feedJitter,
+				};
+				backElbow = {
+					x: (shoulder.x + backHand.x) * 0.5 - f * 2.6,
+					y: (shoulder.y + backHand.y) * 0.5 + 1.6,
+				};
+			}
+
+			// Front hand reaches into the wall with the linen cloth to wipe strokes/drips/wet patches!
+			if (working) {
+				const sx = Math.cos(a.scrubPhase) * (a.isMopping ? 4.6 : 3.6);
+				const sy = Math.sin(a.scrubPhase * 1.4) * (a.isMopping ? 2.6 : 2.1);
+				if (a.hasActiveReachTarget) {
+					const relX = (a.reachTargetX - a.x) / a.scale;
+					const relY = (a.reachTargetY - a.y) / a.scale;
+					const dxArm = relX - shoulder.x;
+					const dyArm = relY - shoulder.y;
+					const armDist = Math.hypot(dxArm, dyArm) || 0.001;
+					const clampedDist = Math.min(13.8, Math.max(5.5, armDist));
+					frontHand = {
+						x: shoulder.x + (dxArm / armDist) * clampedDist + sx * 0.72,
+						y: shoulder.y + (dyArm / armDist) * clampedDist + sy * 0.72,
+					};
+				} else {
+					frontHand = {
+						x: shoulder.x + f * 10.6 + sx,
+						y: shoulder.y + 3.2 + sy,
+					};
+				}
+				frontElbow = {
+					x: (shoulder.x + frontHand.x) * 0.5 - f * 1.1,
+					y: (shoulder.y + frontHand.y) * 0.5 + 1.9,
+				};
+			} else if (rappelAscending) {
+				frontHand = { x: hip.x + f * 2.6, y: shoulder.y - 5.2 - jumarReach };
+				frontElbow = { x: (shoulder.x + frontHand.x) * 0.5 + f * 1.8, y: (shoulder.y + frontHand.y) * 0.5 + 1.4 };
+			} else {
+				// Steady guide hand lightly steadying against the wall / holding folded cloth ready
+				frontHand = {
+					x: shoulder.x + f * 9.2,
+					y: shoulder.y + 3.0 - (rig && rig.splashBraceTimer > 0 ? 2.8 : 0),
+				};
+				frontElbow = {
+					x: (shoulder.x + frontHand.x) * 0.5 - f * 0.9,
+					y: (shoulder.y + frontHand.y) * 0.5 + 2.2,
+				};
+			}
 		} else if (isWringing) {
 			const wp = 1 - a.wringTimer / Math.max(0.05, a.wringDuration);
 			const snap = Math.sin(wp * Math.PI * 4) * 2.8;
@@ -3620,7 +4203,7 @@ export class GalleryCaretakers {
 		r1: number,
 		lightColor: string,
 		midColor: string,
-		shadeColor: string
+		_shadeColor: string
 	): void {
 		const dx = bx - ax;
 		const dy = by - ay;
@@ -3629,33 +4212,30 @@ export class GalleryCaretakers {
 
 		const nx = -dy / len;
 		const ny = dx / len;
+		const ang = Math.atan2(ny, nx);
 
-		// Orient gradient from upper-left (-0.65, -0.76) across the limb thickness toward lower-right shadow flank
-		const lightDot = nx * -0.65 + ny * -0.76;
-		const gSign = lightDot >= 0 ? 1 : -1;
-		const midX = (ax + bx) * 0.5;
-		const midY = (ay + by) * 0.5;
-		const maxR = Math.max(r0, r1) * 1.15;
-
-		const grad = ctx.createLinearGradient(
-			midX + nx * maxR * gSign,
-			midY + ny * maxR * gSign,
-			midX - nx * maxR * gSign,
-			midY - ny * maxR * gSign
-		);
-		grad.addColorStop(0, lightColor);
-		grad.addColorStop(0.46, midColor);
-		grad.addColorStop(1, shadeColor);
-
-		ctx.fillStyle = grad;
+		ctx.fillStyle = midColor;
 		ctx.beginPath();
 		ctx.moveTo(ax + nx * r0, ay + ny * r0);
 		ctx.lineTo(bx + nx * r1, by + ny * r1);
-		ctx.arc(bx, by, r1, Math.atan2(ny, nx), Math.atan2(-ny, -nx), false);
+		ctx.arc(bx, by, r1, ang, ang + Math.PI, false);
 		ctx.lineTo(ax - nx * r0, ay - ny * r0);
-		ctx.arc(ax, ay, r0, Math.atan2(-ny, -nx), Math.atan2(ny, nx), false);
+		ctx.arc(ax, ay, r0, ang + Math.PI, ang, false);
 		ctx.closePath();
 		ctx.fill();
+
+		// Fast upper-left skylight highlight edge strip (eliminates ~10 CanvasGradient allocations per caretaker/frame)
+		const lightDot = nx * -0.65 + ny * -0.76;
+		const gSign = lightDot >= 0 ? 1 : -1;
+		const lnx = nx * gSign;
+		const lny = ny * gSign;
+		ctx.strokeStyle = lightColor;
+		ctx.lineWidth = Math.max(0.45, Math.min(r0, r1) * 0.52);
+		ctx.lineCap = 'round';
+		ctx.beginPath();
+		ctx.moveTo(ax + lnx * (r0 * 0.58), ay + lny * (r0 * 0.58));
+		ctx.lineTo(bx + lnx * (r1 * 0.58), by + lny * (r1 * 0.58));
+		ctx.stroke();
 	}
 
 	/**
@@ -3674,6 +4254,94 @@ export class GalleryCaretakers {
 		const heightPx = Math.max(0, a.heightOffSurface);
 		const isAirborne = heightPx > 1.5;
 		const hNorm = Math.min(1, heightPx / 135);
+
+		// Special case: Detached Preiser Wall Shadow when rappelling!
+		// The figure leans ~7-10px out from the vertical paper wall while their boot soles press flat
+		// against the paper, so the skylight shadow offsets down-right at the head/torso and tightens
+		// cleanly toward the braced boots.
+		if (a.locoState === 'rappelling') {
+			const offX = 7.4 * scale;
+			const offY = 8.8 * scale;
+			const bootOffX = 2.1 * scale;
+			const bootOffY = 2.6 * scale;
+			const passes = [
+				{ alpha: 0.068 * alphaScale, extraW: 2.0, mult: 1.08 },
+				{ alpha: 0.125 * alphaScale, extraW: 0.6, mult: 0.98 },
+			];
+			for (const pass of passes) {
+				ctx.save();
+				ctx.scale(scale, scale);
+				ctx.strokeStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
+				ctx.fillStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
+				ctx.lineCap = 'round';
+				ctx.lineJoin = 'round';
+
+				const ox = (offX / scale) * pass.mult;
+				const oy = (offY / scale) * pass.mult;
+				const box = (bootOffX / scale) * pass.mult;
+				const boy = (bootOffY / scale) * pass.mult;
+
+				// Legs connecting detached hip shadow to tighter wall-braced boot shadows
+				ctx.lineWidth = 2.5 + pass.extraW;
+				ctx.beginPath();
+				ctx.moveTo(pose.hip.x + ox * 0.85, pose.hip.y + oy * 0.85);
+				ctx.lineTo(pose.backKnee.x + (ox + box) * 0.45, pose.backKnee.y + (oy + boy) * 0.45);
+				ctx.lineTo(pose.backFoot.x + box, pose.backFoot.y + boy);
+				ctx.moveTo(pose.hip.x + ox * 0.85, pose.hip.y + oy * 0.85);
+				ctx.lineTo(pose.frontKnee.x + (ox + box) * 0.45, pose.frontKnee.y + (oy + boy) * 0.45);
+				ctx.lineTo(pose.frontFoot.x + box, pose.frontFoot.y + boy);
+				ctx.stroke();
+
+				// Torso leaning out into harness
+				ctx.lineWidth = 5.4 + pass.extraW;
+				ctx.beginPath();
+				ctx.moveTo(pose.hip.x + ox * 0.85, pose.hip.y + oy * 0.85);
+				ctx.lineTo(pose.shoulder.x + ox, pose.shoulder.y + oy);
+				ctx.stroke();
+
+				// Arms
+				ctx.lineWidth = 1.9 + pass.extraW * 0.6;
+				ctx.beginPath();
+				ctx.moveTo(pose.shoulder.x + ox, pose.shoulder.y + oy);
+				ctx.lineTo(pose.backElbow.x + ox * 0.92, pose.backElbow.y + oy * 0.92);
+				ctx.lineTo(pose.backHand.x + ox * 0.85, pose.backHand.y + oy * 0.85);
+				ctx.moveTo(pose.shoulder.x + ox, pose.shoulder.y + oy);
+				ctx.lineTo(pose.frontElbow.x + ox * 0.65, pose.frontElbow.y + oy * 0.65);
+				ctx.lineTo(pose.frontHand.x + box * 1.1, pose.frontHand.y + boy * 1.1);
+				ctx.stroke();
+
+				// Head shadow furthest from wall
+				ctx.beginPath();
+				ctx.ellipse(
+					pose.head.x + ox * 1.06,
+					pose.head.y + oy * 1.06,
+					2.9 + pass.extraW * 0.35,
+					3.2 + pass.extraW * 0.35,
+					0,
+					0,
+					Math.PI * 2
+				);
+				ctx.fill();
+				ctx.restore();
+			}
+
+			// Tight AO contact smudges directly behind the paper-braced boot soles
+			ctx.save();
+			ctx.scale(scale, scale);
+			const shoes = [
+				{ pt: pose.backFoot, g: pose.footBackGrounded },
+				{ pt: pose.frontFoot, g: pose.footFrontGrounded },
+			];
+			for (const sh of shoes) {
+				if (sh.g <= 0.08) continue;
+				ctx.beginPath();
+				ctx.ellipse(sh.pt.x + a.facing * 1.2, sh.pt.y + 0.6, 1.35, 2.2 * sh.g, 0, 0, Math.PI * 2);
+				ctx.fillStyle = `rgba(17, 14, 11, ${(0.24 * sh.g * alphaScale).toFixed(3)})`;
+				ctx.fill();
+			}
+			ctx.restore();
+			return;
+		}
 
 		// 1. Subtle proximity shadow cast directly onto the gallery wall behind the Preiser figure
 		const wallOffX = (2.1 + hNorm * 4.5) * scale;
@@ -3828,10 +4496,7 @@ export class GalleryCaretakers {
 
 		ctx.scale(s, s);
 
-		// Back arm (shaded ~22% deeper for natural 3D depth separation without ink outlines)
-		const backSleeveLight = mixRgb(parseHexRgb(w.coat), COOL_UMBER_SHADOW, 0.22);
-		const backSleeveMid = mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.18);
-		const backSleeveDark = mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.42);
+		// Back arm (precomputed ~22% deeper shade for natural 3D depth separation without ink outlines)
 		this.drawTaperedLimb(
 			ctx,
 			pose.shoulder.x - f * 0.65,
@@ -3840,9 +4505,9 @@ export class GalleryCaretakers {
 			pose.backElbow.y,
 			1.24,
 			0.94,
-			backSleeveLight,
-			backSleeveMid,
-			backSleeveDark
+			w.backSleeveLight,
+			w.backSleeveMid,
+			w.backSleeveDark
 		);
 		this.drawTaperedLimb(
 			ctx,
@@ -3852,16 +4517,13 @@ export class GalleryCaretakers {
 			pose.backHand.y,
 			0.92,
 			0.72,
-			backSleeveLight,
-			backSleeveMid,
-			backSleeveDark
+			w.backSleeveLight,
+			w.backSleeveMid,
+			w.backSleeveDark
 		);
 		this.drawSculptedHand(ctx, pose.backHand.x, pose.backHand.y, w.skin, w.skinShade);
 
 		// Back leg (tapered thigh -> knee -> trouser cuff) & sculpted leather shoe
-		const backLegMid = w.trousersBack;
-		const backLegLight = mixRgb(parseHexRgb(w.trousersBack), WARM_SKYLIGHT, 0.14);
-		const backLegDark = '#0C0B0A';
 		this.drawTaperedLimb(
 			ctx,
 			pose.hip.x - f * 0.45,
@@ -3870,9 +4532,9 @@ export class GalleryCaretakers {
 			pose.backKnee.y,
 			1.58,
 			1.12,
-			backLegLight,
-			backLegMid,
-			backLegDark
+			w.backLegLight,
+			w.trousersBack,
+			w.backLegDark
 		);
 		this.drawTaperedLimb(
 			ctx,
@@ -3882,9 +4544,9 @@ export class GalleryCaretakers {
 			pose.backFoot.y - 0.9,
 			1.08,
 			0.82,
-			backLegLight,
-			backLegMid,
-			backLegDark
+			w.backLegLight,
+			w.trousersBack,
+			w.backLegDark
 		);
 		this.drawSculptedShoe(ctx, pose.backFoot.x, pose.backFoot.y, f, pose.backFootAngle, '#171513', '#2E2A25');
 
@@ -3992,6 +4654,11 @@ export class GalleryCaretakers {
 		}
 		ctx.restore();
 
+		// Waist climbing harness & brushed-steel figure-8 descender when rappelling
+		if (a.locoState === 'rappelling') {
+			drawRappelHarness(ctx, pose.hip.x, pose.hip.y, pose.torsoAngle, f);
+		}
+
 		// Tapered neck with chin cast ambient-occlusion shadow
 		this.drawTaperedLimb(
 			ctx,
@@ -4003,7 +4670,7 @@ export class GalleryCaretakers {
 			0.82,
 			w.skin,
 			w.skinShade,
-			mixRgb(parseHexRgb(w.skinShade), COOL_UMBER_SHADOW, 0.35)
+			w.neckShade
 		);
 
 		// Sculpted head & multi-shape hair with upper-left skylight sheen (ZERO cartoon outline!)

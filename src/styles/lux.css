@@ -99,25 +99,25 @@ body {
 }
 
 /* Subtle damped buckle on mounted prints & headings when the whole sheet is soaked with water */
-body.is-paper-wet .lux-hero__plate-wrap:not(.is-print-peeling),
-body.is-paper-wet .lux-print:not(.is-print-peeling) {
+#main.is-paper-wet .lux-hero__plate-wrap:not(.is-print-peeling),
+#main.is-paper-wet .lux-print:not(.is-print-peeling) {
   perspective: 1200px;
 }
 
-body.is-paper-wet .lux-hero__plate-btn:not(.is-peeled):not(.has-wax-marks),
-body.is-paper-wet .lux-print__trigger:not(.is-peeled):not(.has-wax-marks) {
+#main.is-paper-wet .lux-hero__plate-btn:not(.is-peeled):not(.has-wax-marks),
+#main.is-paper-wet .lux-print__trigger:not(.is-peeled):not(.has-wax-marks) {
   transform: rotateX(calc(var(--paper-wet, 0) * 1.45deg)) rotateY(calc(var(--paper-wet, 0) * -0.9deg)) skewY(calc(var(--paper-wet, 0) * 0.28deg));
   transition: transform 0.65s ease-out;
 }
 
 /* Prints holding active wax strokes or melted drips stay physically flat so paint never slips off the image */
-body.is-paper-wet .lux-hero__plate-btn.has-wax-marks:not(.is-peeled),
-body.is-paper-wet .lux-print__trigger.has-wax-marks:not(.is-peeled) {
+#main.is-paper-wet .lux-hero__plate-btn.has-wax-marks:not(.is-peeled),
+#main.is-paper-wet .lux-print__trigger.has-wax-marks:not(.is-peeled) {
   transform: none;
   transition: transform 0.35s ease-out;
 }
 
-body.is-paper-wet .lux-hero__statement {
+#main.is-paper-wet .lux-hero__statement {
   transform: skewY(calc(var(--paper-wet, 0) * -0.35deg));
   transition: transform 0.65s ease-out;
 }

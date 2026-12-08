@@ -162,8 +162,8 @@ interface DryWisp {
 	maxLife: number;
 }
 
-const GRID_W = 360;
-const GRID_H = 240;
+const GRID_W = 220;
+const GRID_H = 148;
 
 function hash2(ix: number, iy: number, seed: number): number {
 	let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
@@ -218,7 +218,7 @@ function decomposeWaterPlate(img: HTMLImageElement): OpticalPlatePair | null {
 	if (w <= 0 || h <= 0) return null;
 
 	// Cap processing dimensions for instant decode & crisp upscaling
-	const maxDim = 640;
+	const maxDim = 480;
 	const scale = Math.min(1, maxDim / Math.max(w, h));
 	const cw = Math.max(1, Math.round(w * scale));
 	const ch = Math.max(1, Math.round(h * scale));
@@ -366,6 +366,9 @@ export class WaterSpillEngine {
 	private active = false;
 	private gridDirty = false;
 	private lastAvgWet = 0;
+	private lastEmittedWet = 0;
+	private lastWetEmitAt = 0;
+	private lastBufferUpdateAt = 0;
 	private hadSpotsMopped = false;
 
 	constructor(
@@ -471,14 +474,14 @@ export class WaterSpillEngine {
 
 		// Precompute smooth analytical 3D wrinkle slopes from baseRipple
 		for (let gy = 0; gy < GRID_H; gy++) {
-			const ym = Math.max(0, gy - 2) * GRID_W;
-			const yp = Math.min(GRID_H - 1, gy + 2) * GRID_W;
+			const ym = Math.max(0, gy - 1) * GRID_W;
+			const yp = Math.min(GRID_H - 1, gy + 1) * GRID_W;
 			const row = gy * GRID_W;
 			for (let gx = 0; gx < GRID_W; gx++) {
-				const xm = Math.max(0, gx - 2);
-				const xp = Math.min(GRID_W - 1, gx + 2);
-				this.baseSlopeX[row + gx] = (this.baseRipple[row + xp] - this.baseRipple[row + xm]) * 2.45;
-				this.baseSlopeY[row + gx] = (this.baseRipple[yp + gx] - this.baseRipple[ym + gx]) * 2.25;
+				const xm = Math.max(0, gx - 1);
+				const xp = Math.min(GRID_W - 1, gx + 1);
+				this.baseSlopeX[row + gx] = (this.baseRipple[row + xp] - this.baseRipple[row + xm]) * 2.95;
+				this.baseSlopeY[row + gx] = (this.baseRipple[yp + gx] - this.baseRipple[ym + gx]) * 2.75;
 			}
 		}
 	}
@@ -580,8 +583,8 @@ export class WaterSpillEngine {
 		const wetness = this.sampleGridBilinear(this.wetness, u, v);
 		const fiber = this.sampleGridBilinear(this.fiberNoise, u, v);
 
-		const stepU = 3 / (GRID_W - 1);
-		const stepV = 3 / (GRID_H - 1);
+		const stepU = 2 / (GRID_W - 1);
+		const stepV = 2 / (GRID_H - 1);
 		const hL = this.sampleEffectiveHeight(Math.max(0, u - stepU), v);
 		const hR = this.sampleEffectiveHeight(Math.min(1, u + stepU), v);
 		const hU = this.sampleEffectiveHeight(u, Math.max(0, v - stepV));
@@ -663,7 +666,6 @@ export class WaterSpillEngine {
 		const isDeluge = this.active && (this.getMaxWetness() > 0.08 || this.blooms.length > 0);
 		if (!this.active) {
 			this.anchorScrollY = window.scrollY;
-			this.precomputePaperFields((Date.now() ^ 0x5f3759df) >>> 0);
 			this.moppedMask.fill(0);
 		} else if (isDeluge) {
 			this.moppedMask.fill(0);
@@ -704,7 +706,7 @@ export class WaterSpillEngine {
 			this.rebuildWetSpots();
 			this.updatePaperBuffers();
 			this.renderCanvases();
-			this.emitWetLevel();
+			this.emitWetLevel(true);
 			return;
 		}
 
@@ -1040,8 +1042,8 @@ export class WaterSpillEngine {
 
 		// 2. Scan coarse blocks across the entire wetness grid for ANY remaining pixel >= 0.14
 		let bestSpot: { x: number; y: number; score: number } | null = null;
-		const stepX = 26;
-		const stepY = 26;
+		const stepX = 16;
+		const stepY = 16;
 		for (let gy0 = 0; gy0 < GRID_H; gy0 += stepY) {
 			const gy1 = Math.min(GRID_H, gy0 + stepY);
 			for (let gx0 = 0; gx0 < GRID_W; gx0 += stepX) {
@@ -1207,6 +1209,9 @@ export class WaterSpillEngine {
 		this.hadSpotsMopped = false;
 		this.gridDirty = false;
 		this.lastAvgWet = 0;
+		this.lastEmittedWet = 0;
+		this.lastWetEmitAt = 0;
+		this.lastBufferUpdateAt = 0;
 		if (this.rafId !== null) {
 			cancelAnimationFrame(this.rafId);
 			this.rafId = null;
@@ -1354,7 +1359,8 @@ export class WaterSpillEngine {
 	private configureCanvases(): void {
 		const w = document.documentElement.clientWidth || window.innerWidth;
 		const h = window.innerHeight;
-		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		// Soft multiply/screen paper washes & glints need only 1.0 DPR — cuts GPU fill-rate by 4x on 2x Retina
+		const dpr = 1;
 		if (w === this.viewW && h === this.viewH && dpr === this.dpr) return;
 		this.viewW = w;
 		this.viewH = h;
@@ -1379,6 +1385,12 @@ export class WaterSpillEngine {
 		this.lastTs = ts;
 
 		let stillAnimating = false;
+		let overlayChanged =
+			this.sprites.length > 0 ||
+			this.tongues.length > 0 ||
+			this.rivulets.length > 0 ||
+			this.mistSpecks.length > 0 ||
+			this.dryWisps.length > 0;
 
 		// 1. Step decomposed vertical pouring water sheets
 		if (this.sprites.length > 0) {
@@ -1533,10 +1545,12 @@ export class WaterSpillEngine {
 
 						const px = (gx / (GRID_W - 1)) * this.viewW;
 						const dx = (px - b.cx) / rx;
+						const d2 = dx * dx + gravDy * gravDy;
+						if (d2 >= 2.25) continue;
 						// Anisotropic cotton-fiber capillary creep modulation (coarse rag + high-freq cellulose fiber)
 						const ragWarp =
 							(this.fiberNoise[idx] - 0.5) * 0.54 + (this.fiberFine[idx] - 0.5) * 0.28;
-						const dist = Math.hypot(dx, gravDy) + ragWarp;
+						const dist = Math.sqrt(d2) + ragWarp;
 						if (dist >= 1.06) continue;
 						// Sharper advancing front than a blurry radial blob
 						const falloff = smoothstep((1.06 - dist) / 0.34) * headerFade * em;
@@ -1573,6 +1587,7 @@ export class WaterSpillEngine {
 				if (b.surface === 'absorbing') {
 					// Bare uncoated cotton paper immediately wicks away any bead that leaves a photo/wax surface
 					stillAnimating = true;
+					overlayChanged = true;
 					b.alpha -= dt * 4.2;
 					b.radius = Math.max(0.4, b.radius - dt * 2.8);
 					if (b.alpha <= 0.04) {
@@ -1593,6 +1608,7 @@ export class WaterSpillEngine {
 						b.vy = 22;
 						b.surface = 'absorbing';
 						stillAnimating = true;
+						overlayChanged = true;
 					} else {
 						b.vy = 0;
 					}
@@ -1601,6 +1617,7 @@ export class WaterSpillEngine {
 
 				if (b.vy > 0.9) {
 					stillAnimating = true;
+					overlayChanged = true;
 					if (b.surface === 'photo') {
 						// Faster, slicker slide down glossy satin photograph emulsion
 						b.vy = clamp((b.vy + 78 * dt) * Math.exp(-1.15 * dt), 0, 148);
@@ -1663,12 +1680,12 @@ export class WaterSpillEngine {
 			donePouring && this.hadSpotsMopped && this.wetSpots.length === 0 && this.microBeads.length === 0;
 
 		for (let gy = 0; gy < GRID_H; gy++) {
-			const nearYEdge = gy < 26 || gy > GRID_H - 18;
+			const nearYEdge = gy < 16 || gy > GRID_H - 11;
 			const rowOff = gy * GRID_W;
 			for (let gx = 0; gx < GRID_W; gx++) {
 				const i = rowOff + gx;
 				let w = this.wetness[i];
-				const nearEdge = nearYEdge || gx < 18 || gx > GRID_W - 18;
+				const nearEdge = nearYEdge || gx < 11 || gx > GRID_W - 11;
 				const canEvapResidual =
 					donePouring &&
 					w > 0 &&
@@ -1716,14 +1733,17 @@ export class WaterSpillEngine {
 			}
 		}
 
-		if (this.gridDirty) {
+		let buffersUpdated = false;
+		if (this.gridDirty && (!stillAnimating || ts - this.lastBufferUpdateAt >= 32)) {
 			this.updatePaperBuffers();
+			this.lastBufferUpdateAt = ts;
 			this.gridDirty = false;
+			buffersUpdated = true;
 			this.lastAvgWet = sumWet / this.wetness.length;
-			this.emitWetLevel();
+			this.emitWetLevel(!stillAnimating);
 		}
 
-		if (stillAnimating || this.gridDirty) {
+		if (buffersUpdated || overlayChanged) {
 			this.renderCanvases();
 		}
 
@@ -1742,13 +1762,25 @@ export class WaterSpillEngine {
 		if (stillAnimating) {
 			this.rafId = requestAnimationFrame(this.tick);
 		} else {
-			this.renderCanvases();
+			if (!buffersUpdated && !overlayChanged) {
+				this.renderCanvases();
+			}
 			this.rafId = null;
 		}
 	};
 
-	private emitWetLevel(): void {
-		this.onWetChange?.(Math.min(1, this.lastAvgWet * 1.45));
+	private emitWetLevel(force = false): void {
+		const nextWet = Math.min(1, this.lastAvgWet * 1.45);
+		const now = performance.now();
+		const crossedZero =
+			(nextWet <= 0.01 && this.lastEmittedWet > 0.01) || (nextWet > 0.01 && this.lastEmittedWet <= 0.01);
+		if (!force && !crossedZero) {
+			if (Math.abs(nextWet - this.lastEmittedWet) < 0.04) return;
+			if (now - this.lastWetEmitAt < 120) return;
+		}
+		this.lastEmittedWet = nextWet <= 0.01 ? 0 : nextWet;
+		this.lastWetEmitAt = now;
+		this.onWetChange?.(this.lastEmittedWet);
 	}
 
 	private blurField(src: Float32Array, tmp: Float32Array, dst: Float32Array, passes: number): void {
@@ -1778,9 +1810,9 @@ export class WaterSpillEngine {
 		if (!this.shadeBufCtx || !this.sheenBufCtx || !this.shadeImg || !this.sheenImg) return;
 
 		// Light blur on wetness preserves razor-crisp fiber-broken front while removing grid stair-stepping;
-		// wider blur on cockle keeps 3D paper hills organically broad and smooth.
+		// wider blur on cockle keeps 3D paper hills organically broad and smooth (2 passes at 220x148 == 3 passes at 360x240).
 		this.blurField(this.wetness, this.smoothWetA, this.smoothWetB, 1);
-		this.blurField(this.cockle, this.smoothCockleA, this.smoothCockleB, 3);
+		this.blurField(this.cockle, this.smoothCockleA, this.smoothCockleB, 2);
 
 		const sData = this.shadeImg.data;
 		const hData = this.sheenImg.data;
@@ -1828,11 +1860,13 @@ export class WaterSpillEngine {
 				const satCore = smoothstep(w / 0.74);
 				const subsurfaceDark = (0.092 + satCore * 0.056 + ragCoarse * 0.026) * wetFront;
 				const microToothContrast = (0.5 - ragFine) * 0.078 * wetFront * (0.55 + satCore * 0.45);
-				// Fiber-broken subtle capillary tide-edge right inside the advancing boundary
+				// Fiber-broken subtle capillary tide-edge right inside the advancing boundary (fast rational Gaussian)
+				const tideU = (capillaryField - 0.19) * 13.8889;
+				const tideU2 = tideU * tideU;
 				const tideEdge =
-					Math.exp(-Math.pow((capillaryField - 0.19) / 0.072, 2)) *
+					(1 / (1 + tideU2 * (1 + 0.5 * tideU2))) *
 					(0.046 + (1 - ragFine) * 0.052) *
-					smoothstep(w / 0.12);
+					smoothstep(w * 8.3333);
 				// 3D cockle valley shadow away from upper-left skylight
 				const valleyShade = lightDot < 0 ? Math.min(0.21, -lightDot * 0.28) * c : 0;
 
@@ -1850,7 +1884,8 @@ export class WaterSpillEngine {
 				// Thin-film standing meniscus sheen inside saturated 3D cockle valleys (screen blend):
 				// Visible ONLY where cockled surface normal catches upper-left grazing skylight & paper is saturated.
 				const valleyDepth = smoothstep((-this.baseRipple[idx] + 0.35) / 1.45);
-				const grazingCatch = lightDot > 0.08 ? Math.pow(clamp((lightDot - 0.08) * 0.62, 0, 1), 1.35) : 0;
+				const gRaw = lightDot > 0.08 ? clamp((lightDot - 0.08) * 0.62, 0, 1) : 0;
+				const grazingCatch = gRaw > 0 ? gRaw * Math.sqrt(gRaw) : 0;
 				const standingWater = smoothstep((w - 0.28) / 0.46);
 				const ridgeCatch = lightDot > 0.14 ? clamp((lightDot - 0.14) * 0.32, 0, 0.22) * c : 0;
 				const meniscusSheen =
@@ -1885,7 +1920,7 @@ export class WaterSpillEngine {
 		sCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		sCtx.clearRect(0, 0, this.viewW, this.viewH);
 		sCtx.imageSmoothingEnabled = true;
-		sCtx.imageSmoothingQuality = 'high';
+		sCtx.imageSmoothingQuality = 'medium';
 		sCtx.drawImage(this.shadeBuf, 0, scrollOffset, this.viewW, this.viewH);
 
 		// 1a. Decomposed vertical pour plates — refractive shadow / caustic absorption pass
@@ -1939,7 +1974,7 @@ export class WaterSpillEngine {
 		hCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 		hCtx.clearRect(0, 0, this.viewW, this.viewH);
 		hCtx.imageSmoothingEnabled = true;
-		hCtx.imageSmoothingQuality = 'high';
+		hCtx.imageSmoothingQuality = 'medium';
 		hCtx.drawImage(this.sheenBuf, 0, scrollOffset, this.viewW, this.viewH);
 
 		// 2a. Decomposed vertical pour plates — upper-left skylight specular glints

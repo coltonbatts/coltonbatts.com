@@ -28,6 +28,9 @@ export class TactileFoleyEngine {
 	private lastSmudgeAt = 0;
 	private lastFootstepAt = 0;
 	private lastLandingAt = 0;
+	private lastPitonAt = 0;
+	private lastRopeZipAt = 0;
+	private lastRopeWhipAt = 0;
 
 	public isMuted(): boolean {
 		return this.muted;
@@ -637,6 +640,88 @@ export class TactileFoleyEngine {
 
 		// Soft leather scuff transient on impact
 		this.triggerNoiseBurst(ctx, t + 0.002, 1180 + Math.random() * 340, 1.7, 0.035 + intensity * 0.038, 0.038);
+	}
+
+	/** Crisp, tiny metallic piton/carabiner click when anchoring a rappel line */
+	public playPitonClip(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastPitonAt < 85) return;
+		this.lastPitonAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const f1 = 2950 + Math.random() * 260;
+		const f2 = 4680 + Math.random() * 380;
+
+		for (let i = 0; i < 2; i++) {
+			const osc = ctx.createOscillator();
+			const g = ctx.createGain();
+			const freq = i === 0 ? f1 : f2;
+			osc.type = i === 0 ? 'triangle' : 'sine';
+			osc.frequency.setValueAtTime(freq, t);
+			osc.frequency.exponentialRampToValueAtTime(freq * 0.88, t + 0.032);
+			g.gain.setValueAtTime(0.0001, t);
+			g.gain.linearRampToValueAtTime(i === 0 ? 0.072 : 0.042, t + 0.002);
+			g.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
+			osc.connect(g);
+			g.connect(this.masterGain);
+			osc.start(t);
+			osc.stop(t + 0.04);
+		}
+
+		this.triggerNoiseBurst(ctx, t, 3400 + Math.random() * 450, 2.8, 0.036, 0.018);
+	}
+
+	/** Delicate soft nylon-through-descender friction whirr while paying out rappel line */
+	public playRopeZip(speed01: number): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastRopeZipAt < 105) return;
+		this.lastRopeZipAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const s = Math.min(1, Math.max(0.1, speed01));
+		const freq = 1480 + s * 980 + Math.random() * 180;
+		const peak = 0.018 + s * 0.034;
+		this.triggerNoiseBurst(ctx, t, freq, 2.4, peak, 0.078);
+	}
+
+	/** Quick subtle cord snap when releasing and coiling the climbing line after landing */
+	public playRopeWhip(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastRopeWhipAt < 95) return;
+		this.lastRopeWhipAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+
+		const t = ctx.currentTime;
+		const src = ctx.createBufferSource();
+		src.buffer = this.noiseBuffer;
+
+		const filter = ctx.createBiquadFilter();
+		filter.type = 'bandpass';
+		filter.Q.value = 1.9;
+		filter.frequency.setValueAtTime(920, t);
+		filter.frequency.exponentialRampToValueAtTime(2450, t + 0.068);
+		filter.frequency.exponentialRampToValueAtTime(1180, t + 0.11);
+
+		const gain = ctx.createGain();
+		gain.gain.setValueAtTime(0.0001, t);
+		gain.gain.linearRampToValueAtTime(0.068, t + 0.014);
+		gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.115);
+
+		src.connect(filter);
+		filter.connect(gain);
+		gain.connect(this.masterGain);
+		src.start(t, Math.random() * 0.8, 0.14);
 	}
 
 	public destroy(): void {

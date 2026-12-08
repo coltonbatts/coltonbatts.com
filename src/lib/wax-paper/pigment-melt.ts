@@ -157,6 +157,8 @@ interface PigmentDrip {
 	maxY: number;
 	lastRecordedX: number;
 	lastRecordedY: number;
+	lastPaintedX: number;
+	lastPaintedY: number;
 	lastMixCheckDist: number;
 	lastMixedStrokeId: number | null;
 	noisePhase: number;
@@ -546,6 +548,8 @@ export class PigmentMeltEngine {
 			if (d.state === 'arrested') {
 				if (reactivated >= 26) continue;
 				d.state = 'running';
+				d.lastPaintedX = d.x;
+				d.lastPaintedY = d.y;
 				d.mass = clamp(Math.max(d.mass, 0.25) + 0.36 + hA * 0.34, 0.42, 1.55);
 				d.initialMass = Math.max(d.initialMass, d.mass);
 				d.waterContent = clamp(d.waterContent + 0.48, 0.58, 1.0);
@@ -667,6 +671,8 @@ export class PigmentMeltEngine {
 				hitDrip.vy = clamp(hitDrip.vy + Math.max(0, vyPxPerSec * 0.16) + 22, 16, 235);
 				if (hitDrip.state !== 'running') {
 					hitDrip.state = 'running';
+					hitDrip.lastPaintedX = hitDrip.x;
+					hitDrip.lastPaintedY = hitDrip.y;
 					hitDrip.pooledBeadStamped = false;
 					hitDrip.mass = Math.max(hitDrip.mass, 0.34);
 					hitDrip.waterContent = Math.max(hitDrip.waterContent, 0.55);
@@ -815,6 +821,8 @@ export class PigmentMeltEngine {
 				maxY: Math.max(y0, y1),
 				lastRecordedX: x1,
 				lastRecordedY: y1,
+				lastPaintedX: x1,
+				lastPaintedY: y1,
 				lastMixCheckDist: 0,
 				lastMixedStrokeId: null,
 				noisePhase: 0,
@@ -1004,6 +1012,8 @@ export class PigmentMeltEngine {
 						maxY: Math.max(y0, y1),
 						lastRecordedX: x1,
 						lastRecordedY: y1,
+						lastPaintedX: x1,
+						lastPaintedY: y1,
 						lastMixCheckDist: 0,
 						lastMixedStrokeId: stroke.id,
 						noisePhase: 0,
@@ -1683,6 +1693,8 @@ export class PigmentMeltEngine {
 			maxY: opts.y,
 			lastRecordedX: opts.x,
 			lastRecordedY: opts.y,
+			lastPaintedX: opts.x,
+			lastPaintedY: opts.y,
 			lastMixCheckDist: 0,
 			lastMixedStrokeId: opts.sourceStrokeId,
 			noisePhase: randB * Math.PI * 2,
@@ -1744,7 +1756,7 @@ export class PigmentMeltEngine {
 	private configureLiveCanvas(): void {
 		const w = document.documentElement.clientWidth || window.innerWidth;
 		const h = window.innerHeight;
-		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+		const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 		if (w === this.viewW && h === this.viewH && dpr === this.dpr) return;
 		this.viewW = w;
 		this.viewH = h;
@@ -1889,6 +1901,8 @@ export class PigmentMeltEngine {
 		// 2. Step all active drips (swelling -> gravity breakaway -> cockled valley run -> arrest)
 		let movingDrips = 0;
 		let fastRunningDrips = 0;
+		let anyBeadChanged = false;
+		let photoCrossingChanged = false;
 
 		for (const d of this.drips) {
 			if (d.state === 'arrested') continue;
@@ -1900,10 +1914,12 @@ export class PigmentMeltEngine {
 				if (grad.wetness < 0.14) {
 					// Paper dried out before bead could break away -> dry in place
 					this.arrestDrip(d);
+					anyBeadChanged = true;
 					continue;
 				}
 
 				movingDrips++;
+				anyBeadChanged = true;
 				// Accumulate water & dissolved pigment from soaked mark during anticipation swell
 				const swellRate = (0.62 + grad.wetness * 1.15) * dt;
 				d.waterContent = Math.min(1, d.waterContent + swellRate * 0.7);
@@ -1923,6 +1939,8 @@ export class PigmentMeltEngine {
 					d.state = 'running';
 					d.prevX = d.x;
 					d.prevY = d.y;
+					d.lastPaintedX = d.x;
+					d.lastPaintedY = d.y;
 					d.vy = d.role === 'micro' ? 20 + d.mass * 16 : 38 + d.mass * 34;
 					d.vx = d.meanderBias * 4;
 					// Second subtle drainage pull on hero breakaway so the concave notch reads unmistakably!
@@ -1951,6 +1969,7 @@ export class PigmentMeltEngine {
 
 			// Handle momentary physical edge catch along a mounted photo border or debossed hairline rule
 			if (d.edgeCatchTimer > 0 && d.edgeCatchKind !== 'none') {
+				anyBeadChanged = true;
 				d.edgeCatchTimer -= dt;
 				const catchProgress = 1 - clamp(d.edgeCatchTimer / Math.max(0.05, d.edgeCatchDuration), 0, 1);
 				// Stay aligned vertically on the seam while swelling & pooling gently horizontally in place
@@ -2027,6 +2046,8 @@ export class PigmentMeltEngine {
 					}
 					d.prevX = d.x;
 					d.prevY = d.y;
+					d.lastPaintedX = d.x;
+					d.lastPaintedY = d.y;
 					d.points.push({ dx: d.x - cx, y: d.y });
 					d.lastRecordedX = d.x;
 					d.lastRecordedY = d.y;
@@ -2038,8 +2059,8 @@ export class PigmentMeltEngine {
 			const prevOnPhoto = d.onPhoto;
 			const onPhoto = this.findPhotoBoxAt(d.x, d.y) !== null;
 			d.onPhoto = onPhoto;
-			if (!prevOnPhoto && onPhoto) {
-				this.syncMarkedPrintElements();
+			if (prevOnPhoto !== onPhoto) {
+				photoCrossingChanged = true;
 			}
 
 			const localTooth = this.waxEngine.samplePaperTooth(d.x, d.y);
@@ -2123,19 +2144,20 @@ export class PigmentMeltEngine {
 			// Check if this step crosses a mounted photo top border, bottom lip, or hero hairline seam
 			const crossedSeam = this.findCrossedHorizontalSeam(d.prevX, d.prevY, nextX, nextY, d.lastCrossedSeamY);
 			if (crossedSeam && d.mass > 0.14) {
+				anyBeadChanged = true;
 				const seamX = clamp(nextX, crossedSeam.left + 4, crossedSeam.right - 4);
-				const preDist = Math.hypot(seamX - d.prevX, crossedSeam.y - d.prevY);
+				const preDist = Math.hypot(seamX - d.lastPaintedX, crossedSeam.y - d.lastPaintedY);
 				if (preDist >= 0.4) {
 					const preW = clamp(d.radius * (onPhoto ? 0.38 : 0.44), 0.9, 3.2);
 					const preAlpha = clamp(0.28 + d.pigmentLoad * 0.24, 0.22, 0.52);
 					const w0 = d.hasTrailStart ? d.prevTrailWidth : preW;
-					const segNx = -(crossedSeam.y - d.prevY) / preDist;
-					const segNy = (seamX - d.prevX) / preDist;
+					const segNx = -(crossedSeam.y - d.lastPaintedY) / preDist;
+					const segNy = (seamX - d.lastPaintedX) / preDist;
 					const nx0 = d.hasTrailStart ? d.prevNx : segNx;
 					const ny0 = d.hasTrailStart ? d.prevNy : segNy;
 					this.paintTrailSegmentOnTiles(
-						d.prevX,
-						d.prevY,
+						d.lastPaintedX,
+						d.lastPaintedY,
 						seamX,
 						crossedSeam.y,
 						nx0,
@@ -2155,8 +2177,8 @@ export class PigmentMeltEngine {
 						onPhoto
 					);
 					d.segments.push({
-						dx0: d.prevX - cx,
-						y0: d.prevY,
+						dx0: d.lastPaintedX - cx,
+						y0: d.lastPaintedY,
 						dx1: seamX - cx,
 						y1: crossedSeam.y,
 						nx0,
@@ -2182,6 +2204,8 @@ export class PigmentMeltEngine {
 					d.prevNx = segNx;
 					d.prevNy = segNy;
 					d.hasTrailStart = true;
+					d.lastPaintedX = seamX;
+					d.lastPaintedY = crossedSeam.y;
 				}
 				const hSeam = hashFloat(d.id * 613 + Math.floor(crossedSeam.y));
 				d.x = seamX;
@@ -2210,6 +2234,9 @@ export class PigmentMeltEngine {
 			}
 
 			const stepDist = Math.hypot(nextX - d.x, nextY - d.y);
+			if (stepDist > 0.05 || isSticking || isMixingPause) {
+				anyBeadChanged = true;
+			}
 
 			d.x = nextX;
 			d.y = nextY;
@@ -2264,7 +2291,9 @@ export class PigmentMeltEngine {
 			if (headRadius > d.maxRadius) d.maxRadius = headRadius;
 
 			// Paint CRISP-EDGED STARVED NECK watercolor ribbon onto z:2 wax tiles (ZERO rootFlare carrot cone!)
-			if (stepDist >= 0.45) {
+			// Accumulate to >= 1.8px from lastPaintedX/Y to avoid sub-pixel gradient quad spam (~3x fewer tile draws!)
+			const paintDist = Math.hypot(d.x - d.lastPaintedX, d.y - d.lastPaintedY);
+			if (paintDist >= 1.8) {
 				// Starved neck: narrows quickly out of the eroded stroke notch (~0.34-0.54 of bulbous headRadius)
 				// Pinches thinner during fast lurches, swells slightly during stick/mix hesitations!
 				const speedStretch = clamp(d.vy / 150, 0, 1);
@@ -2298,9 +2327,9 @@ export class PigmentMeltEngine {
 				const offL0 = d.hasTrailStart ? d.prevEdgeOffL : edgeOffL;
 				const offR0 = d.hasTrailStart ? d.prevEdgeOffR : edgeOffR;
 
-				const segDx = d.x - d.prevX;
-				const segDy = d.y - d.prevY;
-				const segLen = Math.max(0.001, Math.hypot(segDx, segDy));
+				const segDx = d.x - d.lastPaintedX;
+				const segDy = d.y - d.lastPaintedY;
+				const segLen = Math.max(0.001, paintDist);
 				const rawNx = -segDy / segLen;
 				const rawNy = segDx / segLen;
 				// Smooth continuous normal transition across curved trail vertices (zero kinks, zero overlap gaps!)
@@ -2323,8 +2352,8 @@ export class PigmentMeltEngine {
 					: clamp(0.24 + d.pigmentLoad * 0.26, 0.2, 0.52);
 
 				this.paintTrailSegmentOnTiles(
-					d.prevX,
-					d.prevY,
+					d.lastPaintedX,
+					d.lastPaintedY,
 					d.x,
 					d.y,
 					nx0,
@@ -2345,8 +2374,8 @@ export class PigmentMeltEngine {
 				);
 
 				d.segments.push({
-					dx0: d.prevX - cx,
-					y0: d.prevY,
+					dx0: d.lastPaintedX - cx,
+					y0: d.lastPaintedY,
 					dx1: d.x - cx,
 					y1: d.y,
 					nx0,
@@ -2373,6 +2402,8 @@ export class PigmentMeltEngine {
 				d.prevNx = nx1;
 				d.prevNy = ny1;
 				d.hasTrailStart = true;
+				d.lastPaintedX = d.x;
+				d.lastPaintedY = d.y;
 			}
 
 			// Record cleanable polyline vertex every ~10px for exact caretaker tracing
@@ -2430,17 +2461,24 @@ export class PigmentMeltEngine {
 		// 3. Drip-to-drip coalescence & wet-into-wet subtractive color mixing
 		this.resolveDripCoalescence();
 
+		if (photoCrossingChanged) {
+			this.syncMarkedPrintElements();
+		}
+
 		// Whisper-quiet trickle foley when multiple drips actively slide
 		if (fastRunningDrips >= 2 && ts - this.lastTrickleAudioAt > 560) {
 			this.lastTrickleAudioAt = ts;
 			this.callbacks?.onTrickleTick?.();
 		}
 
-		// 4. Render glistening moving drop heads onto the z:2 transient live canvas
+		// 4. Render glistening moving drop heads onto the z:2 transient live canvas (skip if no drips moved)
 		const stillMoving = this.hasMovingDrips();
 		if (stillMoving) {
-			this.liveCanvas.hidden = false;
-			this.renderLiveBeads();
+			const wasHidden = this.liveCanvas.hidden;
+			if (wasHidden) this.liveCanvas.hidden = false;
+			if (anyBeadChanged || wasHidden) {
+				this.renderLiveBeads();
+			}
 		} else {
 			if (!this.liveCanvas.hidden) {
 				if (this.liveCtx) {
