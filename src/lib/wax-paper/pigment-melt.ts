@@ -53,6 +53,7 @@ interface SeamPoolStamp {
 	g: number;
 	b: number;
 	isLight: boolean;
+	granulation: number;
 	kind: SeamKind;
 }
 
@@ -77,6 +78,7 @@ interface TrackedStroke {
 	pigment: string;
 	rgb: RGB;
 	isLight: boolean;
+	granulation: number;
 	scattering: number;
 	minY: number;
 	maxY: number;
@@ -88,6 +90,10 @@ interface DripTrailSegment {
 	y0: number;
 	dx1: number;
 	y1: number;
+	nx0: number;
+	ny0: number;
+	nx1: number;
+	ny1: number;
 	width0: number;
 	width1: number;
 	edgeOffL0: number;
@@ -99,6 +105,7 @@ interface DripTrailSegment {
 	b: number;
 	alpha: number;
 	isLight: boolean;
+	granulation: number;
 }
 
 interface PigmentDrip {
@@ -118,6 +125,7 @@ interface PigmentDrip {
 	b: number;
 	scattering: number;
 	isLight: boolean;
+	granulation: number;
 	mass: number;
 	initialMass: number;
 	targetSwellMass: number;
@@ -140,6 +148,8 @@ interface PigmentDrip {
 	prevTrailWidth: number;
 	prevEdgeOffL: number;
 	prevEdgeOffR: number;
+	prevNx: number;
+	prevNy: number;
 	hasTrailStart: boolean;
 	points: Array<{ dx: number; y: number }>;
 	segments: DripTrailSegment[];
@@ -560,25 +570,30 @@ export class PigmentMeltEngine {
 			}
 		}
 
-		// Gently dilute existing wet stroke stains & re-arm a subset of dense nodes for secondary drips
+		// Gently dilute soluble pigment in paper valleys (sparing hydrophobic paraffin peaks!)
+		// & re-arm a subset of dense nodes for secondary drips
 		for (const stroke of this.trackedStrokes.values()) {
 			for (let i = 0; i < stroke.nodes.length; i++) {
 				const node = stroke.nodes[i];
 				const px = cx + node.dx;
 				const py = node.y;
-				const rad = 11 + node.weight * 3.2;
+				const rad = 10 + node.weight * 2.8;
 				this.waxEngine.withTilesInYRange(py - rad - 2, py + rad + 2, false, (ctx, top) => {
-					const ly = py - top;
 					ctx.save();
 					ctx.globalCompositeOperation = 'destination-out';
-					const g = ctx.createRadialGradient(px, ly, 1, px, ly, rad);
-					g.addColorStop(0, 'rgba(0,0,0,0.11)');
-					g.addColorStop(0.7, 'rgba(0,0,0,0.05)');
-					g.addColorStop(1, 'rgba(0,0,0,0)');
-					ctx.fillStyle = g;
-					ctx.beginPath();
-					ctx.arc(px, ly, rad, 0, Math.PI * 2);
-					ctx.fill();
+					for (let s = 0; s < 10; s++) {
+						const ang = hashFloat(stroke.id * 71 + i * 29 + s * 13) * Math.PI * 2;
+						const dist = hashFloat(stroke.id * 97 + i * 41 + s * 19) * rad;
+						const gx = px + Math.cos(ang) * dist;
+						const gy = py + Math.sin(ang) * dist;
+						const tooth = this.waxEngine.samplePaperTooth(gx, gy);
+						if (tooth > 0.56) continue; // Preserve paraffin wax peak skeleton!
+						const liftA = clamp((0.56 - tooth) * 0.24, 0.04, 0.14);
+						ctx.fillStyle = `rgba(0,0,0,${liftA.toFixed(3)})`;
+						ctx.beginPath();
+						ctx.arc(gx, gy - top, 2.2 + (0.56 - tooth) * 2.6, 0, Math.PI * 2);
+						ctx.fill();
+					}
 					ctx.restore();
 				});
 
@@ -634,12 +649,14 @@ export class PigmentMeltEngine {
 		let pigmentRgb: RGB | null = null;
 		let pigmentIsLight = false;
 		let pigmentScat = 1.0;
+		let pigmentGran = 0.25;
 		let baseRadius = 3.6;
 
 		if (hitDrip) {
 			pigmentRgb = { r: hitDrip.r, g: hitDrip.g, b: hitDrip.b };
 			pigmentIsLight = hitDrip.isLight;
 			pigmentScat = hitDrip.scattering;
+			pigmentGran = hitDrip.granulation;
 			baseRadius = clamp(hitDrip.radius * 1.05, 2.8, 6.2);
 
 			// Physically deflect & impart swipe momentum to the wet bead
@@ -673,6 +690,7 @@ export class PigmentMeltEngine {
 						y: splitY,
 						rgb: pigmentRgb,
 						isLight: pigmentIsLight,
+						granulation: pigmentGran,
 						density: 0.72,
 						wetness: Math.max(0.45, wetness),
 						immediateBreak: true,
@@ -690,6 +708,7 @@ export class PigmentMeltEngine {
 				pigmentRgb = hitStroke.rgb;
 				pigmentIsLight = hitStroke.isLight;
 				pigmentScat = hitStroke.scattering;
+				pigmentGran = hitStroke.granulation;
 				baseRadius = 4.4;
 			}
 		}
@@ -717,6 +736,10 @@ export class PigmentMeltEngine {
 			y0,
 			dx1: x1 - cx,
 			y1,
+			nx0: -dirY,
+			ny0: dirX,
+			nx1: -dirY,
+			ny1: dirX,
 			width0: smearWidth,
 			width1: smearWidth,
 			edgeOffL0: 0,
@@ -728,6 +751,7 @@ export class PigmentMeltEngine {
 			b: pigmentRgb.b,
 			alpha,
 			isLight: pigmentIsLight,
+			granulation: pigmentGran,
 		};
 
 		if (hitDrip && hitDrip.points.length < 40) {
@@ -755,6 +779,7 @@ export class PigmentMeltEngine {
 				b: pigmentRgb.b,
 				scattering: pigmentScat,
 				isLight: pigmentIsLight,
+				granulation: pigmentGran,
 				mass: 0,
 				initialMass: 0.3,
 				targetSwellMass: 0.3,
@@ -777,6 +802,8 @@ export class PigmentMeltEngine {
 				prevTrailWidth: smearWidth,
 				prevEdgeOffL: 0,
 				prevEdgeOffR: 0,
+				prevNx: -dirY,
+				prevNy: dirX,
 				hasTrailStart: true,
 				points: [
 					{ dx: x0 - cx, y: y0 },
@@ -832,8 +859,8 @@ export class PigmentMeltEngine {
 				if (wetness <= SOAK_THRESHOLD) continue;
 
 				if (node.haloStage < 2) {
-					this.stampStrokeDissolutionHalo(px, py, stroke.rgb, stroke.isLight, node.weight, 1);
-					this.stampStrokeDissolutionHalo(px, py + 2.5, stroke.rgb, stroke.isLight, node.weight, 2);
+					this.stampStrokeDissolutionHalo(px, py, stroke.rgb, stroke.isLight, stroke.granulation, node.weight, 1);
+					this.stampStrokeDissolutionHalo(px, py + 2.5, stroke.rgb, stroke.isLight, stroke.granulation, node.weight, 2);
 					node.haloStage = 2;
 				}
 				if (!node.lateralBleedDone) {
@@ -857,14 +884,29 @@ export class PigmentMeltEngine {
 					const neckW = role === 'hero' ? 2.1 : role === 'medium' ? 1.5 : 1.1;
 					const beadRad = role === 'hero' ? 4.4 : role === 'medium' ? 3.1 : 2.3;
 					const onPhoto = this.findPhotoBoxAt(x1, y1) !== null;
+					const segLen = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
+					const snx = -(y1 - y0) / segLen;
+					const sny = (x1 - x0) / segLen;
 					if (role !== 'micro') {
-						this.stampStrokeDrainageNotch(px, py, stroke.rgb, stroke.isLight, node.weight, role === 'hero' ? 1.0 : 0.65);
+						this.stampStrokeDrainageNotch(
+							px,
+							py,
+							stroke.rgb,
+							stroke.isLight,
+							stroke.granulation,
+							node.weight,
+							role === 'hero' ? 1.0 : 0.65
+						);
 					}
 					const seg: DripTrailSegment = {
 						dx0: x0 - cx,
 						y0,
 						dx1: x1 - cx,
 						y1,
+						nx0: snx,
+						ny0: sny,
+						nx1: snx,
+						ny1: sny,
 						width0: neckW * 1.1,
 						width1: neckW * 0.85,
 						edgeOffL0: 0,
@@ -876,12 +918,17 @@ export class PigmentMeltEngine {
 						b: stroke.rgb.b,
 						alpha: stroke.isLight ? 0.54 : 0.42,
 						isLight: stroke.isLight,
+						granulation: stroke.granulation,
 					};
 					this.paintTrailSegmentOnTiles(
 						x0,
 						y0,
 						x1,
 						y1,
+						snx,
+						sny,
+						snx,
+						sny,
 						seg.width0,
 						seg.width1,
 						0,
@@ -891,9 +938,20 @@ export class PigmentMeltEngine {
 						stroke.rgb,
 						seg.alpha,
 						stroke.isLight,
+						stroke.granulation,
 						onPhoto
 					);
-					this.stampPooledTeardropOnTiles(x1, y1, beadRad, Math.atan2(y1 - y0, x1 - x0), stroke.rgb, stroke.isLight, 0.78);
+					this.stampPooledTeardropOnTiles(
+						x1,
+						y1,
+						beadRad,
+						Math.atan2(y1 - y0, x1 - x0),
+						stroke.rgb,
+						stroke.isLight,
+						stroke.granulation,
+						0.78,
+						onPhoto
+					);
 					this.drips.push({
 						id: this.nextDripId++,
 						sourceStrokeId: stroke.id,
@@ -911,6 +969,7 @@ export class PigmentMeltEngine {
 						b: stroke.rgb.b,
 						scattering: stroke.scattering,
 						isLight: stroke.isLight,
+						granulation: stroke.granulation,
 						mass: 0,
 						initialMass: 0.6,
 						targetSwellMass: 0.6,
@@ -933,6 +992,8 @@ export class PigmentMeltEngine {
 						prevTrailWidth: neckW,
 						prevEdgeOffL: 0,
 						prevEdgeOffR: 0,
+						prevNx: snx,
+						prevNy: sny,
 						hasTrailStart: true,
 						points: [
 							{ dx: x0 - cx, y: y0 },
@@ -982,12 +1043,13 @@ export class PigmentMeltEngine {
 		if (!stick || stick.isEraser || !rgb) return;
 
 		const isLight = Boolean(stick.isLight);
+		const granulation = stick.granulation ?? 0.25;
 		const now = performance.now();
 		const distFromLast = Math.hypot(pageX - this.lastWetTipDripX, pageY - this.lastWetTipDripY);
 
 		// Immediate subtle wet-paper watercolor feather right behind the crayon nib
 		if (distFromLast >= 12 || now - this.lastWetTipAt > 90) {
-			this.stampStrokeDissolutionHalo(pageX, pageY + 1.5, rgb, isLight, weight, 1);
+			this.stampStrokeDissolutionHalo(pageX, pageY + 1.5, rgb, isLight, granulation, weight, 1);
 		}
 
 		if (this.reducedMotion) return;
@@ -1004,6 +1066,7 @@ export class PigmentMeltEngine {
 				y: pageY + 4,
 				rgb,
 				isLight,
+				granulation,
 				density: 0.9 + weight * 0.45,
 				wetness,
 				immediateBreak: wetness > 0.42,
@@ -1042,6 +1105,7 @@ export class PigmentMeltEngine {
 				y: pageY + 3,
 				rgb: hit.rgb,
 				isLight: hit.isLight,
+				granulation: hit.granulation,
 				density: 0.52,
 				wetness,
 				role: 'micro',
@@ -1187,6 +1251,10 @@ export class PigmentMeltEngine {
 						seg.y0,
 						cx + seg.dx1,
 						seg.y1,
+						seg.nx0,
+						seg.ny0,
+						seg.nx1,
+						seg.ny1,
 						seg.width0,
 						seg.width1,
 						seg.edgeOffL0,
@@ -1196,6 +1264,7 @@ export class PigmentMeltEngine {
 						{ r: seg.r, g: seg.g, b: seg.b },
 						seg.alpha,
 						seg.isLight,
+						seg.granulation,
 						d.onPhoto
 					);
 				}
@@ -1208,6 +1277,7 @@ export class PigmentMeltEngine {
 					pool.thickness,
 					{ r: pool.r, g: pool.g, b: pool.b },
 					pool.isLight,
+					pool.granulation,
 					pool.kind
 				);
 			}
@@ -1220,7 +1290,9 @@ export class PigmentMeltEngine {
 					d.pooledBeadAngle,
 					{ r: d.r, g: d.g, b: d.b },
 					d.isLight,
-					0.78
+					d.granulation,
+					0.78,
+					d.onPhoto
 				);
 			}
 		}
@@ -1342,6 +1414,7 @@ export class PigmentMeltEngine {
 				pigment: s.pigment,
 				rgb: s.rgb,
 				isLight: s.isLight,
+				granulation: s.granulation,
 				scattering: pigmentScattering(s.rgb, s.isLight),
 				minY: s.minY,
 				maxY: s.maxY,
@@ -1513,6 +1586,7 @@ export class PigmentMeltEngine {
 		y: number;
 		rgb: RGB;
 		isLight: boolean;
+		granulation?: number;
 		density: number;
 		wetness: number;
 		role?: DripRole;
@@ -1573,6 +1647,7 @@ export class PigmentMeltEngine {
 			b: opts.rgb.b,
 			scattering: pigmentScattering(opts.rgb, opts.isLight),
 			isLight: opts.isLight,
+			granulation: opts.granulation ?? 0.25,
 			mass: initialMass,
 			initialMass: targetSwellMass,
 			targetSwellMass,
@@ -1599,6 +1674,8 @@ export class PigmentMeltEngine {
 			prevTrailWidth: initNeckWidth,
 			prevEdgeOffL: 0,
 			prevEdgeOffR: 0,
+			prevNx: -1,
+			prevNy: 0,
 			hasTrailStart: false,
 			points: [{ dx: opts.x - cx, y: opts.y }],
 			segments: [],
@@ -1733,7 +1810,15 @@ export class PigmentMeltEngine {
 					// Stage 1 anticipation (~0.15s): visibly wet, darken/saturate wax grain & feather lower edge 2-5px
 					if (node.haloStage === 0 && node.soakProgress >= 0.15) {
 						node.haloStage = 1;
-						this.stampStrokeDissolutionHalo(px, py, stroke.rgb, stroke.isLight, node.weight, 1);
+						this.stampStrokeDissolutionHalo(
+							px,
+							py,
+							stroke.rgb,
+							stroke.isLight,
+							stroke.granulation,
+							node.weight,
+							1
+						);
 					}
 					// Lateral wet-into-wet cross-stroke bleeding between nearby different-colored strokes
 					if (!node.lateralBleedDone && node.soakProgress >= 0.28) {
@@ -1743,7 +1828,15 @@ export class PigmentMeltEngine {
 					// Stage 2 slump (~0.35s): further soften & slump the wet stroke rim downward
 					if (node.haloStage === 1 && node.soakProgress >= 0.44) {
 						node.haloStage = 2;
-						this.stampStrokeDissolutionHalo(px, py + 2.4, stroke.rgb, stroke.isLight, node.weight, 2);
+						this.stampStrokeDissolutionHalo(
+							px,
+							py + 2.4,
+							stroke.rgb,
+							stroke.isLight,
+							stroke.granulation,
+							node.weight,
+							2
+						);
 					}
 
 					// Spawn hierarchy-assigned drip nucleus AFTER the soak-and-swell anticipation beat
@@ -1759,8 +1852,7 @@ export class PigmentMeltEngine {
 						const spawnX = px + node.jitterX;
 						const spawnY = py + 3.2 + node.weight * 2.0;
 						if (!this.hasNearbyDripNucleus(spawnX, spawnY, minSpacing)) {
-							// Visible conservation of mass: physically erode & notch the parent stroke right above
-							// hero and medium runs so the viewer watches the dry bar lose mass and sag into the drip!
+							// Visible conservation of mass: dissolve soluble pigment in valleys while leaving waxy peak skeleton
 							if (!node.drainageDone && role !== 'micro') {
 								node.drainageDone = true;
 								this.stampStrokeDrainageNotch(
@@ -1768,6 +1860,7 @@ export class PigmentMeltEngine {
 									py,
 									stroke.rgb,
 									stroke.isLight,
+									stroke.granulation,
 									node.weight,
 									role === 'hero' ? 1.0 : 0.62
 								);
@@ -1778,6 +1871,7 @@ export class PigmentMeltEngine {
 								y: spawnY,
 								rgb: stroke.rgb,
 								isLight: stroke.isLight,
+								granulation: stroke.granulation,
 								density: node.density,
 								wetness,
 								role,
@@ -1839,6 +1933,7 @@ export class PigmentMeltEngine {
 							d.originY - 3,
 							{ r: d.r, g: d.g, b: d.b },
 							d.isLight,
+							d.granulation,
 							0.9,
 							0.78
 						);
@@ -1881,6 +1976,7 @@ export class PigmentMeltEngine {
 						poolThick,
 						{ r: d.r, g: d.g, b: d.b },
 						d.isLight,
+						d.granulation,
 						d.edgeCatchKind
 					);
 					d.seamPools.push({
@@ -1892,6 +1988,7 @@ export class PigmentMeltEngine {
 						g: d.g,
 						b: d.b,
 						isLight: d.isLight,
+						granulation: d.granulation,
 						kind: d.edgeCatchKind,
 					});
 					// Register horizontal edge-pool geometry so caretakers scrub the seam 100% spotless!
@@ -2032,11 +2129,19 @@ export class PigmentMeltEngine {
 					const preW = clamp(d.radius * (onPhoto ? 0.38 : 0.44), 0.9, 3.2);
 					const preAlpha = clamp(0.28 + d.pigmentLoad * 0.24, 0.22, 0.52);
 					const w0 = d.hasTrailStart ? d.prevTrailWidth : preW;
+					const segNx = -(crossedSeam.y - d.prevY) / preDist;
+					const segNy = (seamX - d.prevX) / preDist;
+					const nx0 = d.hasTrailStart ? d.prevNx : segNx;
+					const ny0 = d.hasTrailStart ? d.prevNy : segNy;
 					this.paintTrailSegmentOnTiles(
 						d.prevX,
 						d.prevY,
 						seamX,
 						crossedSeam.y,
+						nx0,
+						ny0,
+						segNx,
+						segNy,
 						w0,
 						preW,
 						d.prevEdgeOffL,
@@ -2046,6 +2151,7 @@ export class PigmentMeltEngine {
 						{ r: d.r, g: d.g, b: d.b },
 						preAlpha,
 						d.isLight,
+						d.granulation,
 						onPhoto
 					);
 					d.segments.push({
@@ -2053,6 +2159,10 @@ export class PigmentMeltEngine {
 						y0: d.prevY,
 						dx1: seamX - cx,
 						y1: crossedSeam.y,
+						nx0,
+						ny0,
+						nx1: segNx,
+						ny1: segNy,
 						width0: w0,
 						width1: preW,
 						edgeOffL0: d.prevEdgeOffL,
@@ -2064,10 +2174,13 @@ export class PigmentMeltEngine {
 						b: d.b,
 						alpha: preAlpha,
 						isLight: d.isLight,
+						granulation: d.granulation,
 					});
 					d.prevTrailWidth = preW;
 					d.prevEdgeOffL = 0;
 					d.prevEdgeOffR = 0;
+					d.prevNx = segNx;
+					d.prevNy = segNy;
 					d.hasTrailStart = true;
 				}
 				const hSeam = hashFloat(d.id * 613 + Math.floor(crossedSeam.y));
@@ -2185,6 +2298,26 @@ export class PigmentMeltEngine {
 				const offL0 = d.hasTrailStart ? d.prevEdgeOffL : edgeOffL;
 				const offR0 = d.hasTrailStart ? d.prevEdgeOffR : edgeOffR;
 
+				const segDx = d.x - d.prevX;
+				const segDy = d.y - d.prevY;
+				const segLen = Math.max(0.001, Math.hypot(segDx, segDy));
+				const rawNx = -segDy / segLen;
+				const rawNy = segDx / segLen;
+				// Smooth continuous normal transition across curved trail vertices (zero kinks, zero overlap gaps!)
+				let nx1 = rawNx;
+				let ny1 = rawNy;
+				if (d.hasTrailStart) {
+					const bx = d.prevNx * 0.35 + rawNx * 0.65;
+					const by = d.prevNy * 0.35 + rawNy * 0.65;
+					const bLen = Math.hypot(bx, by);
+					if (bLen > 0.001) {
+						nx1 = bx / bLen;
+						ny1 = by / bLen;
+					}
+				}
+				const nx0 = d.hasTrailStart ? d.prevNx : nx1;
+				const ny0 = d.hasTrailStart ? d.prevNy : ny1;
+
 				const ribbonAlpha = d.isLight
 					? clamp(0.32 + d.pigmentLoad * 0.26, 0.26, 0.58)
 					: clamp(0.24 + d.pigmentLoad * 0.26, 0.2, 0.52);
@@ -2194,6 +2327,10 @@ export class PigmentMeltEngine {
 					d.prevY,
 					d.x,
 					d.y,
+					nx0,
+					ny0,
+					nx1,
+					ny1,
 					w0,
 					halfWidth,
 					offL0,
@@ -2203,6 +2340,7 @@ export class PigmentMeltEngine {
 					{ r: d.r, g: d.g, b: d.b },
 					ribbonAlpha,
 					d.isLight,
+					d.granulation,
 					onPhoto
 				);
 
@@ -2211,6 +2349,10 @@ export class PigmentMeltEngine {
 					y0: d.prevY,
 					dx1: d.x - cx,
 					y1: d.y,
+					nx0,
+					ny0,
+					nx1,
+					ny1,
 					width0: w0,
 					width1: halfWidth,
 					edgeOffL0: offL0,
@@ -2222,11 +2364,14 @@ export class PigmentMeltEngine {
 					b: d.b,
 					alpha: ribbonAlpha,
 					isLight: d.isLight,
+					granulation: d.granulation,
 				});
 
 				d.prevTrailWidth = halfWidth;
 				d.prevEdgeOffL = edgeOffL;
 				d.prevEdgeOffR = edgeOffR;
+				d.prevNx = nx1;
+				d.prevNy = ny1;
 				d.hasTrailStart = true;
 			}
 
@@ -2257,14 +2402,16 @@ export class PigmentMeltEngine {
 						d.b = mixed.rgb.b;
 						d.scattering = mixed.scattering;
 						d.isLight = mixed.isLight;
+						const wCurr = Math.max(0.25, d.mass * d.pigmentLoad);
+						d.granulation = (d.granulation * wCurr + crossed.granulation * 0.42) / (wCurr + 0.42);
 						d.mass = Math.min(1.75, d.mass + 0.18);
 						d.pigmentLoad = Math.min(1, d.pigmentLoad + 0.16);
 						// Trigger 0.18s wet-into-wet impact beat: pause 6-10 frames, swell, cauliflower bloom, then surge!
 						d.mixPauseDuration = 0.17 + hashFloat(d.id * 461 + crossed.id * 37) * 0.04;
 						d.mixPauseTimer = d.mixPauseDuration;
 						d.stickTimer = 0;
-						// Stamp a crisp-edged feathered watercolor cauliflower backrun right at the junction!
-						this.stampWetMixBloomOnTiles(d.x, d.y, mixed.rgb, mixed.isLight, d.radius * 2.25);
+						// Stamp a tooth-broken feathered watercolor cauliflower backrun right at the junction!
+						this.stampWetMixBloomOnTiles(d.x, d.y, mixed.rgb, mixed.isLight, d.granulation, d.radius * 2.25);
 						d.extraEraseRadius = Math.max(d.extraEraseRadius, Math.ceil(d.radius * 2.4 + 14));
 					}
 				}
@@ -2346,6 +2493,7 @@ export class PigmentMeltEngine {
 				survivor.b = mixed.rgb.b;
 				survivor.scattering = mixed.scattering;
 				survivor.isLight = mixed.isLight;
+				survivor.granulation = (survivor.granulation * wS + absorbed.granulation * wA) / (wS + wA);
 				survivor.role = survivor.role === 'hero' || absorbed.role === 'hero' ? 'hero' : 'medium';
 				survivor.mass = Math.min(1.85, survivor.mass + absorbed.mass * 0.85);
 				survivor.maxTravelLimit = Math.max(survivor.maxTravelLimit, survivor.distanceTraveled + 140);
@@ -2359,8 +2507,15 @@ export class PigmentMeltEngine {
 				survivor.radius = 2.8 + Math.pow(survivor.mass, 0.68) * 4.1;
 				if (survivor.radius > survivor.maxRadius) survivor.maxRadius = survivor.radius;
 
-				// Stamp a crisp feathered watercolor cauliflower backrun where the two drops merged
-				this.stampWetMixBloomOnTiles(survivor.x, survivor.y, mixed.rgb, mixed.isLight, survivor.radius * 2.35);
+				// Stamp a tooth-broken feathered watercolor cauliflower backrun where the two drops merged
+				this.stampWetMixBloomOnTiles(
+					survivor.x,
+					survivor.y,
+					mixed.rgb,
+					mixed.isLight,
+					survivor.granulation,
+					survivor.radius * 2.35
+				);
 				survivor.extraEraseRadius = Math.max(survivor.extraEraseRadius, Math.ceil(survivor.radius * 2.5 + 14));
 
 				// Keep absorbed drip's upper trail polyline intact for helpers, arrest it cleanly without extra bead
@@ -2405,7 +2560,9 @@ export class PigmentMeltEngine {
 				angle,
 				{ r: d.r, g: d.g, b: d.b },
 				d.isLight,
-				clamp(0.45 + d.pigmentLoad * 0.45, 0.42, 0.88)
+				d.granulation,
+				clamp(0.45 + d.pigmentLoad * 0.45, 0.42, 0.88),
+				d.onPhoto
 			);
 		}
 	}
@@ -2498,14 +2655,106 @@ export class PigmentMeltEngine {
 	}
 
 	/**
-	 * Soften, visibly darken/saturate, and slump the original dry crayon stroke as water
-	 * wicks into the pigment (so the stroke itself genuinely melts instead of sitting dry & rigid!).
+	 * Paint a broken, paper-tooth-modulated capillary tide-mark along a contour.
+	 * NEVER draws a continuous uniform vector stroke — pigment gathers only where
+	 * paper fibers wick outward, breaking naturally across hydrophobic ridges.
+	 */
+	private stampToothBrokenCapillaryRim(
+		ctx: CanvasRenderingContext2D,
+		pts: ReadonlyArray<{ x: number; y: number }>,
+		tileTop: number,
+		rimR: number,
+		rimG: number,
+		rimB: number,
+		baseAlpha: number,
+		onPhoto: boolean,
+		closed: boolean,
+		gravityBias = true
+	): void {
+		const count = closed ? pts.length : pts.length - 1;
+		if (count <= 0) return;
+
+		let avgY = 0;
+		for (let i = 0; i < pts.length; i++) avgY += pts[i].y;
+		avgY /= pts.length;
+
+		for (let i = 0; i < count; i++) {
+			const p0 = pts[i];
+			const p1 = pts[(i + 1) % pts.length];
+			const segLen = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+			const steps = Math.max(1, Math.min(6, Math.ceil(segLen / 2.2)));
+			for (let s = 0; s < steps; s++) {
+				const t = (s + 0.5) / steps;
+				const x = p0.x + (p1.x - p0.x) * t;
+				const y = p0.y + (p1.y - p0.y) * t;
+				const wy = y + tileTop;
+				const tooth = this.waxEngine.samplePaperTooth(x, wy);
+				// Break rim organically across raised tooth ridges on cotton paper
+				const cutoff = onPhoto ? 0.82 : 0.64;
+				if (tooth > cutoff) continue;
+				const toothFactor = (cutoff - tooth) / cutoff;
+				const gravWeight = gravityBias ? (y >= avgY ? 1.18 : 0.72) : 1.0;
+				const alpha = clamp(baseAlpha * (0.32 + toothFactor * 1.12) * gravWeight, 0.04, 0.72);
+				const dabR = (onPhoto ? 0.52 : 0.68) + toothFactor * (onPhoto ? 0.45 : 1.05);
+				ctx.fillStyle = `rgba(${rimR},${rimG},${rimB},${alpha.toFixed(3)})`;
+				ctx.beginPath();
+				ctx.arc(x, y, dabR, 0, Math.PI * 2);
+				ctx.fill();
+			}
+		}
+	}
+
+	/**
+	 * Heavy mineral pigment flocculation: settles fine darker mineral micro-grain strictly
+	 * into recessed cold-press cotton-rag paper valleys (tooth < 0.48).
+	 * Active for Prussian Cobalt, Burnt Umber, Verdigris, and Lamp Charcoal; skipped on glossy photos.
+	 */
+	private stampMineralGranulation(
+		ctx: CanvasRenderingContext2D,
+		centerX: number,
+		centerY: number,
+		tileTop: number,
+		rx: number,
+		ry: number,
+		granR: number,
+		granG: number,
+		granB: number,
+		granulation: number,
+		baseAlpha: number,
+		seed: number,
+		samples: number
+	): void {
+		if (granulation < 0.36) return;
+		const strength = clamp((granulation - 0.32) / 0.6, 0, 1);
+		for (let i = 0; i < samples; i++) {
+			const ang = hashFloat(seed + i * 37) * Math.PI * 2;
+			const dist = Math.sqrt(hashFloat(seed + i * 71 + 11));
+			const gx = centerX + Math.cos(ang) * rx * dist;
+			const gy = centerY + Math.sin(ang) * ry * dist;
+			const tooth = this.waxEngine.samplePaperTooth(gx, gy + tileTop);
+			// Flocculate strictly into recessed paper valleys
+			if (tooth > 0.47) continue;
+			const valleyDepth = (0.47 - tooth) / 0.47;
+			const a = clamp(baseAlpha * strength * (0.38 + valleyDepth * 0.95), 0.05, 0.46);
+			const gw = 0.75 + valleyDepth * 1.15;
+			const gh = 0.65 + valleyDepth * 0.95;
+			ctx.fillStyle = `rgba(${granR},${granG},${granB},${a.toFixed(3)})`;
+			ctx.fillRect(gx - gw * 0.5, gy - gh * 0.5, gw, gh);
+		}
+	}
+
+	/**
+	 * Dual-layer Crayola / Neocolor Wax-Resist Dissolution:
+	 * Water dissolves & bleeds soluble pigment from paper valleys downward while preserving
+	 * a hydrophobic waxy tooth ghost clinging to the raised cotton-paper peaks — never
+	 * punching clean uniform holes with destination-out!
 	 */
 	private stampStrokeDissolutionHalo(
 		pageX: number,
 		pageY: number,
 		rgb: RGB,
 		isLight: boolean,
+		granulation: number,
 		weight: number,
 		stage: 1 | 2
 	): void {
@@ -2522,50 +2771,57 @@ export class PigmentMeltEngine {
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		// Real wet pastel/crayon darkens & deepens in chroma when water wicks into its dry tooth
+		// Soluble pigment deepens & saturates in chroma when wet
 		const wetR = isLight ? Math.min(255, r + 4) : Math.max(0, Math.round(r * 0.86));
 		const wetG = isLight ? Math.min(255, g + 4) : Math.max(0, Math.round(g * 0.86));
 		const wetB = isLight ? Math.min(255, b + 4) : Math.max(0, Math.round(b * 0.86));
-		const edgeR = isLight ? Math.min(255, r + 5) : Math.max(0, Math.round(r * 0.66));
-		const edgeG = isLight ? Math.min(255, g + 5) : Math.max(0, Math.round(g * 0.66));
-		const edgeB = isLight ? Math.min(255, b + 5) : Math.max(0, Math.round(b * 0.66));
+		const edgeR = isLight ? Math.min(255, r + 5) : Math.max(0, Math.round(r * 0.62));
+		const edgeG = isLight ? Math.min(255, g + 5) : Math.max(0, Math.round(g * 0.62));
+		const edgeB = isLight ? Math.min(255, b + 5) : Math.max(0, Math.round(b * 0.62));
+		// Paraffin wax ghost is slightly drier/paler than wet dissolved pigment
+		const waxR = isLight ? r : Math.min(255, Math.round(r * 0.92 + 24));
+		const waxG = isLight ? g : Math.min(255, Math.round(g * 0.92 + 22));
+		const waxB = isLight ? b : Math.min(255, Math.round(b * 0.92 + 19));
 
 		this.waxEngine.withTilesInYRange(pageY - maxReach - 6, pageY + maxReach + 8, true, (ctx, top) => {
 			const ly = pageY - top;
 			ctx.save();
 
-			// 1. Physically erode/dissolve crisp dry-wax jagged edges & upper grain so the stroke visibly softens!
+			// 1. Tooth-selective soluble pigment erosion: dissolve primarily from valleys & mid-slopes,
+			//    SPARING raised hydrophobic paraffin wax peaks (tooth >= 0.56) and preserving cohesive
+			//    hydrophobic wax body on satin photographs (never breaking diagonal strokes into periodic dots!).
 			ctx.globalCompositeOperation = 'destination-out';
-			const liftRadius = (onPhoto ? 6.4 : 8.2) + weight * 2.9;
-			const liftStrength = stage === 1 ? (onPhoto ? 0.34 : 0.44) : onPhoto ? 0.18 : 0.26;
-			this.traceOrganicCloudPath(
-				ctx,
-				pageX + (hashFloat(seed + 3) - 0.5) * 2.4,
-				ly + (stage === 2 ? 1.8 : 0.2),
-				pageY,
-				liftRadius,
-				1.18,
-				0.92,
-				(hashFloat(seed + 11) - 0.5) * 0.4,
-				seed + 5,
-				fiber,
-				onPhoto,
-				maxReach
-			);
-			ctx.fillStyle = `rgba(0,0,0,${liftStrength.toFixed(3)})`;
-			ctx.fill();
+			const liftRadius = (onPhoto ? 6.8 : 8.2) + weight * 2.4;
+			const liftBase = stage === 1 ? (onPhoto ? 0.14 : 0.3) : onPhoto ? 0.08 : 0.16;
+			const microCells = onPhoto ? 12 : 20;
+			for (let k = 0; k < microCells; k++) {
+				const ang = hashFloat(seed + k * 23) * Math.PI * 2;
+				const rad = Math.sqrt(hashFloat(seed + k * 47 + 7)) * liftRadius;
+				const gx = pageX + Math.cos(ang) * rad * 1.25;
+				const gy = pageY + (stage === 2 ? 1.8 : 0.2) + Math.sin(ang) * rad * 0.85;
+				const cellTooth = this.waxEngine.samplePaperTooth(gx, gy);
+				// Hydrophobic paraffin resist on raised peaks (both cotton paper & satin photo emulsion!)
+				if (cellTooth > (onPhoto ? 0.48 : 0.55)) continue;
+				const valleyMask = clamp(((onPhoto ? 0.5 : 0.57) - cellTooth) / 0.4, 0.2, 1.0);
+				const cellAlpha = clamp(liftBase * valleyMask * (1 - (rad / (liftRadius + 1)) * 0.45), 0.04, 0.34);
+				const cellR = (onPhoto ? 2.2 : 2.0) + valleyMask * 1.9;
+				ctx.fillStyle = `rgba(0,0,0,${cellAlpha.toFixed(3)})`;
+				ctx.beginPath();
+				ctx.arc(gx, gy - top, cellR, 0, Math.PI * 2);
+				ctx.fill();
+			}
 			ctx.globalCompositeOperation = 'source-over';
 
-			// 2. Repaint a wet, slightly darkened/saturated slumped watercolor wash feathered 2-5px downward
-			const shiftX = (hashFloat(seed + 7) - 0.5) * (onPhoto ? 2.0 : 3.6);
-			const shiftY = (stage === 2 ? 4.4 : 2.1) + (hashFloat(seed + 19) - 0.5) * 1.8;
+			// 2. Bleed rich translucent soluble pigment downward below the stroke (wide overlapping wash so
+			//    adjacent nodes fuse seamlessly into a continuous softened stroke rather than 16px dots!)
+			const shiftX = (hashFloat(seed + 7) - 0.5) * (onPhoto ? 2.4 : 3.6);
+			const shiftY = (stage === 2 ? 3.8 : 1.9) + (hashFloat(seed + 19) - 0.5) * 1.4;
 			const cloudX = pageX + shiftX;
 			const cloudY = ly + shiftY;
 			const rot = (hashFloat(seed + 31) - 0.5) * 0.35;
-			const sagScaleY = stage === 2 ? 1.24 : 1.06;
+			const sagScaleY = stage === 2 ? 1.18 : 1.04;
 
 			if (isLight) {
-				// Chalk White / gouache: cohesive creamy wet wash with soft slumped bottom rim
 				const coreAlpha = (onPhoto ? 0.26 : 0.22) * (stage === 1 ? 1.0 : 0.72) * (0.84 + tooth * 0.24);
 				this.traceOrganicCloudPath(
 					ctx,
@@ -2584,16 +2840,19 @@ export class PigmentMeltEngine {
 				ctx.fillStyle = `rgba(${wetR},${wetG},${wetB},${coreAlpha.toFixed(3)})`;
 				ctx.fill();
 			} else {
-				const coreAlpha = (onPhoto ? 0.24 : 0.28) * (stage === 1 ? 1.0 : 0.76) * (0.8 + (1 - tooth) * 0.34);
-				const rimAlpha = (onPhoto ? 0.16 : 0.24) * (stage === 1 ? 0.88 : 1.0);
+				// Dye-like pigments form smoother, luminous translucent glazes; mineral pigments flocculate into valleys
+				const glazeLuma = granulation < 0.35 ? 1.08 : 0.95;
+				const coreAlpha =
+					(onPhoto ? 0.24 : 0.26) * (stage === 1 ? 1.0 : 0.76) * (0.8 + (1 - tooth) * 0.32) * glazeLuma;
+				const rimAlpha = (onPhoto ? 0.16 : 0.26) * (stage === 1 ? 0.88 : 1.0);
 
 				const pts = this.traceOrganicCloudPath(
 					ctx,
 					cloudX,
 					cloudY,
 					pageY + shiftY,
-					baseRadius * 0.92,
-					1.08,
+					baseRadius * (onPhoto ? 1.06 : 0.96),
+					onPhoto ? 1.22 : 1.12,
 					sagScaleY,
 					rot,
 					seed,
@@ -2601,43 +2860,77 @@ export class PigmentMeltEngine {
 					onPhoto,
 					maxReach
 				);
-				// Crisp-edged translucent watercolor wash (darker wet chroma, not blurry radial haze!)
-				ctx.fillStyle = `rgba(${wetR},${wetG},${wetB},${coreAlpha.toFixed(3)})`;
+				const washGrad = ctx.createRadialGradient(
+					cloudX,
+					cloudY - baseRadius * 0.2,
+					baseRadius * 0.12,
+					cloudX,
+					cloudY + baseRadius * 0.18,
+					baseRadius * 1.15
+				);
+				washGrad.addColorStop(0, `rgba(${wetR},${wetG},${wetB},${(coreAlpha * 0.84).toFixed(3)})`);
+				washGrad.addColorStop(0.75, `rgba(${wetR},${wetG},${wetB},${coreAlpha.toFixed(3)})`);
+				washGrad.addColorStop(1, `rgba(${edgeR},${edgeG},${edgeB},${(coreAlpha * 1.15).toFixed(3)})`);
+				ctx.fillStyle = washGrad;
 				ctx.fill();
 
-				// Delicate darkened capillary tide-lines along the lower slumped contour
-				ctx.strokeStyle = `rgba(${edgeR},${edgeG},${edgeB},${(rimAlpha * 0.88).toFixed(3)})`;
-				ctx.lineWidth = onPhoto ? 0.75 : 1.0;
-				ctx.lineCap = 'round';
-				for (let k = 0; k < 3; k++) {
-					const startIdx = Math.floor(hashFloat(seed + k * 29) * pts.length);
-					const span = 2 + (k % 2);
-					ctx.beginPath();
-					for (let j = 0; j < span; j++) {
-						const p0 = pts[(startIdx + j) % pts.length];
-						const p1 = pts[(startIdx + j + 1) % pts.length];
-						const mx = (p0.x + p1.x) * 0.5;
-						const my = (p0.y + p1.y) * 0.5;
-						if (j === 0) ctx.moveTo(p0.x, p0.y);
-						ctx.quadraticCurveTo(p0.x, p0.y, mx, my);
-					}
-					ctx.stroke();
+				// Tooth-broken capillary tide-marks (ZERO uniform 1px vector strokes!)
+				this.stampToothBrokenCapillaryRim(ctx, pts, top, edgeR, edgeG, edgeB, rimAlpha, onPhoto, true, true);
+
+				// Heavy mineral flocculation settling into recessed paper valleys
+				if (!onPhoto && granulation > 0.42) {
+					this.stampMineralGranulation(
+						ctx,
+						cloudX,
+						cloudY,
+						top,
+						baseRadius * 0.95,
+						baseRadius * sagScaleY * 0.9,
+						edgeR,
+						edgeG,
+						edgeB,
+						granulation,
+						coreAlpha * 0.95,
+						seed + 193,
+						16
+					);
 				}
 			}
+
+			// 3. Preserve faint hydrophobic waxy tooth ghost clinging to the original stroke's raised paper peaks!
+			if (!onPhoto) {
+				const ghostCount = stage === 1 ? 14 : 9;
+				for (let k = 0; k < ghostCount; k++) {
+					const ang = hashFloat(seed + k * 59 + 3) * Math.PI * 2;
+					const rad = Math.sqrt(hashFloat(seed + k * 83 + 17)) * (5.2 + weight * 2.2);
+					const gx = pageX + Math.cos(ang) * rad * 1.12;
+					const gy = pageY + Math.sin(ang) * rad * 0.78;
+					const peakTooth = this.waxEngine.samplePaperTooth(gx, gy);
+					if (peakTooth < 0.55) continue; // Strictly raised paraffin peaks!
+					const peakStrength = (peakTooth - 0.55) / 0.45;
+					const waxAlpha = clamp((0.14 + peakStrength * 0.24) * (stage === 1 ? 1.0 : 0.72), 0.08, 0.34);
+					const fw = 1.0 + peakStrength * 1.5;
+					const fh = 0.85 + peakStrength * 1.25;
+					ctx.fillStyle = `rgba(${waxR},${waxG},${waxB},${waxAlpha.toFixed(3)})`;
+					ctx.fillRect(gx - fw * 0.5, gy - top - fh * 0.5, fw, fh);
+				}
+			}
+
 			ctx.restore();
 		});
 	}
 
 	/**
-	 * Visible Conservation of Mass: right above every hero & medium drip nucleus,
-	 * gently erode & thin the lower edge of the original crayon bar (never a harsh black bullet hole!)
-	 * and repaint a softer slumped watercolor wash shifted downward into the emerging starved neck.
+	 * Visible Conservation of Mass with Wax-Resist Skeleton:
+	 * Dissolves soluble pigment from valleys right above hero & medium drip nuclei while leaving
+	 * a weathered paraffin wax peak skeleton, and slumps soluble pigment downward into the starved neck.
 	 */
 	private stampStrokeDrainageNotch(
 		pageX: number,
 		pageY: number,
 		rgb: RGB,
 		isLight: boolean,
+		granulation: number,
 		weight: number,
 		intensity: number
 	): void {
@@ -2648,43 +2941,43 @@ export class PigmentMeltEngine {
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		const darkR = isLight ? Math.min(255, r + 2) : Math.max(0, Math.round(r * 0.74));
-		const darkG = isLight ? Math.min(255, g + 2) : Math.max(0, Math.round(g * 0.74));
-		const darkB = isLight ? Math.min(255, b + 2) : Math.max(0, Math.round(b * 0.74));
+		const darkR = isLight ? Math.min(255, r + 2) : Math.max(0, Math.round(r * 0.68));
+		const darkG = isLight ? Math.min(255, g + 2) : Math.max(0, Math.round(g * 0.68));
+		const darkB = isLight ? Math.min(255, b + 2) : Math.max(0, Math.round(b * 0.68));
+		const waxR = isLight ? r : Math.min(255, Math.round(r * 0.92 + 24));
+		const waxG = isLight ? g : Math.min(255, Math.round(g * 0.92 + 22));
+		const waxB = isLight ? b : Math.min(255, Math.round(b * 0.92 + 19));
 
 		this.waxEngine.withTilesInYRange(pageY - notchRad - 4, pageY + notchRad + 14, true, (ctx, top) => {
 			const ly = pageY - top;
 			ctx.save();
 
-			// 1. Softly thin & notch the lower rim of the crayon stroke (radial-modulated so it never punches a hard hole!)
+			// 1. Tooth-selective drainage thinning on lower stroke edge (spares raised wax peaks!)
 			ctx.globalCompositeOperation = 'destination-out';
-			const erodeY = ly + 3.2;
-			const erodeAlpha = isLight ? clamp(0.28 + intensity * 0.16, 0.24, 0.44) : clamp(0.36 + intensity * 0.2, 0.32, 0.56);
-			const erodeGrad = ctx.createRadialGradient(pageX, erodeY, 0.6, pageX, erodeY, notchRad * 1.15);
-			erodeGrad.addColorStop(0, `rgba(0,0,0,${erodeAlpha.toFixed(3)})`);
-			erodeGrad.addColorStop(0.62, `rgba(0,0,0,${(erodeAlpha * 0.62).toFixed(3)})`);
-			erodeGrad.addColorStop(1, 'rgba(0,0,0,0)');
-			this.traceOrganicCloudPath(
-				ctx,
-				pageX + (hashFloat(seed + 5) - 0.5) * 2.0,
-				erodeY,
-				pageY + 3.2,
-				notchRad,
-				1.22,
-				0.72,
-				(hashFloat(seed + 17) - 0.5) * 0.25,
-				seed,
-				fiber,
-				onPhoto,
-				notchRad * 1.2
-			);
-			ctx.fillStyle = erodeGrad;
-			ctx.fill();
+			const erodeY = ly + 3.0;
+			const erodeBase = isLight
+				? clamp(0.24 + intensity * 0.14, 0.2, 0.4)
+				: clamp(0.32 + intensity * 0.18, 0.28, 0.5);
+			const cells = onPhoto ? 12 : 18;
+			for (let k = 0; k < cells; k++) {
+				const ang = hashFloat(seed + k * 31) * Math.PI * 2;
+				const dist = Math.sqrt(hashFloat(seed + k * 53 + 9)) * notchRad;
+				const gx = pageX + Math.cos(ang) * dist * 1.18;
+				const gy = pageY + 3.0 + Math.sin(ang) * dist * 0.7;
+				const cellTooth = this.waxEngine.samplePaperTooth(gx, gy);
+				if (!onPhoto && cellTooth > 0.58) continue;
+				const mask = onPhoto ? 1.0 : clamp((0.6 - cellTooth) / 0.45, 0.22, 1.0);
+				const a = clamp(erodeBase * mask * (1 - (dist / (notchRad + 1)) * 0.42), 0.06, 0.48);
+				ctx.fillStyle = `rgba(0,0,0,${a.toFixed(3)})`;
+				ctx.beginPath();
+				ctx.arc(gx, gy - top, 1.9 + mask * 1.9, 0, Math.PI * 2);
+				ctx.fill();
+			}
 
-			// 2. Repaint a cohesive, slumped translucent watercolor sag bridging the lower edge into the starved neck
+			// 2. Repaint slumped soluble pigment sag bridging into the starved neck + tooth-broken capillary edge
 			ctx.globalCompositeOperation = 'source-over';
 			const slumpY = ly + 4.4 + intensity * 1.8;
-			this.traceOrganicCloudPath(
+			const slumpPts = this.traceOrganicCloudPath(
 				ctx,
 				pageX + (hashFloat(seed + 29) - 0.5) * 1.4,
 				slumpY,
@@ -2698,13 +2991,54 @@ export class PigmentMeltEngine {
 				onPhoto,
 				notchRad * 0.9
 			);
-			const slumpAlpha = isLight ? 0.36 : 0.26;
+			const slumpAlpha = isLight ? 0.36 : 0.25;
 			ctx.fillStyle = `rgba(${r},${g},${b},${slumpAlpha.toFixed(3)})`;
 			ctx.fill();
 			if (!isLight) {
-				ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},${(slumpAlpha * 0.72).toFixed(3)})`;
-				ctx.lineWidth = 0.65;
-				ctx.stroke();
+				this.stampToothBrokenCapillaryRim(
+					ctx,
+					slumpPts,
+					top,
+					darkR,
+					darkG,
+					darkB,
+					slumpAlpha * 0.85,
+					onPhoto,
+					true,
+					true
+				);
+				if (!onPhoto && granulation > 0.42) {
+					this.stampMineralGranulation(
+						ctx,
+						pageX,
+						slumpY,
+						top,
+						notchRad * 0.55,
+						notchRad * 0.65,
+						darkR,
+						darkG,
+						darkB,
+						granulation,
+						slumpAlpha,
+						seed + 131,
+						8
+					);
+				}
+			}
+
+			// Faint hydrophobic wax-peak skeleton remaining across the eroded notch
+			if (!onPhoto) {
+				for (let k = 0; k < 8; k++) {
+					const ang = hashFloat(seed + k * 67) * Math.PI * 2;
+					const dist = Math.sqrt(hashFloat(seed + k * 97)) * notchRad * 0.85;
+					const gx = pageX + Math.cos(ang) * dist * 1.1;
+					const gy = erodeY + Math.sin(ang) * dist * 0.62;
+					const pk = this.waxEngine.samplePaperTooth(gx, gy + top);
+					if (pk < 0.56) continue;
+					const a = clamp(0.14 + (pk - 0.56) * 0.45, 0.1, 0.3);
+					ctx.fillStyle = `rgba(${waxR},${waxG},${waxB},${a.toFixed(3)})`;
+					ctx.fillRect(gx - 0.8, gy - 0.7, 1.6, 1.4);
+				}
 			}
 
 			ctx.restore();
@@ -2798,7 +3132,7 @@ export class PigmentMeltEngine {
 		});
 	}
 
-	/** Paint a subtle horizontal capillary pigment pool bead along a mounted photo border or hairline seam */
+	/** Paint a subtle horizontal capillary pigment pool along a mounted photo border or hairline seam */
 	private stampSeamPoolOnTiles(
 		pageX: number,
 		seamY: number,
@@ -2806,37 +3140,64 @@ export class PigmentMeltEngine {
 		thickness: number,
 		rgb: RGB,
 		isLight: boolean,
+		granulation: number,
 		kind: SeamKind
 	): void {
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		const darkR = isLight ? Math.min(255, r + 5) : Math.max(0, Math.round(r * 0.7));
-		const darkG = isLight ? Math.min(255, g + 5) : Math.max(0, Math.round(g * 0.7));
-		const darkB = isLight ? Math.min(255, b + 5) : Math.max(0, Math.round(b * 0.7));
-		const alpha = isLight ? 0.52 : 0.46;
+		const darkR = isLight ? Math.min(255, r + 5) : Math.max(0, Math.round(r * 0.66));
+		const darkG = isLight ? Math.min(255, g + 5) : Math.max(0, Math.round(g * 0.66));
+		const darkB = isLight ? Math.min(255, b + 5) : Math.max(0, Math.round(b * 0.66));
+		const alpha = isLight ? 0.52 : 0.44;
 		const pad = thickness + 5;
+		const seed = Math.floor(pageX * 19 + seamY * 41);
 
 		this.waxEngine.withTilesInYRange(seamY - pad, seamY + pad, true, (ctx, top) => {
 			const ly = seamY - top + (kind === 'photo_bottom' ? 0.8 : -0.6);
 			ctx.save();
 			const grad = ctx.createRadialGradient(pageX, ly, 0.8, pageX, ly, Math.max(halfW, thickness));
 			grad.addColorStop(0, `rgba(${r},${g},${b},${alpha.toFixed(3)})`);
-			grad.addColorStop(0.66, `rgba(${darkR},${darkG},${darkB},${(alpha * 0.86).toFixed(3)})`);
+			grad.addColorStop(0.66, `rgba(${darkR},${darkG},${darkB},${(alpha * 0.84).toFixed(3)})`);
 			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0)`);
 			ctx.fillStyle = grad;
 			ctx.beginPath();
 			ctx.ellipse(pageX, ly, halfW, Math.max(1.9, thickness * 0.68), 0, 0, Math.PI * 2);
 			ctx.fill();
 
-			// Crisp thin meniscus line clinging directly to the physical seam edge
-			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},${(alpha * 0.82).toFixed(3)})`;
-			ctx.lineWidth = 1.05;
-			ctx.lineCap = 'round';
-			ctx.beginPath();
-			ctx.moveTo(pageX - halfW * 0.82, ly);
-			ctx.lineTo(pageX + halfW * 0.82, ly);
-			ctx.stroke();
+			// Tooth-broken organic meniscus clinging to the physical seam (zero rigid vector line!)
+			const steps = Math.max(5, Math.min(14, Math.ceil(halfW * 1.1)));
+			for (let s = 0; s < steps; s++) {
+				const u = -0.86 + (s / (steps - 1)) * 1.72;
+				const sx = pageX + u * halfW;
+				const tooth = this.waxEngine.samplePaperTooth(sx, seamY);
+				if (kind === 'hairline' && tooth > 0.72) continue;
+				const edgeFalloff = 1 - Math.abs(u) * 0.62;
+				const dabA = clamp(alpha * (0.42 + (1 - tooth) * 0.55) * edgeFalloff, 0.08, 0.66);
+				const dabR = 0.6 + (1 - tooth) * 0.75 * edgeFalloff;
+				ctx.fillStyle = `rgba(${darkR},${darkG},${darkB},${dabA.toFixed(3)})`;
+				ctx.beginPath();
+				ctx.arc(sx, ly + (tooth - 0.5) * 0.55, dabR, 0, Math.PI * 2);
+				ctx.fill();
+			}
+
+			if (!isLight && kind === 'hairline' && granulation > 0.42) {
+				this.stampMineralGranulation(
+					ctx,
+					pageX,
+					ly,
+					top,
+					halfW * 0.85,
+					Math.max(1.8, thickness * 0.65),
+					darkR,
+					darkG,
+					darkB,
+					granulation,
+					alpha * 0.8,
+					seed,
+					8
+				);
+			}
 			ctx.restore();
 		});
 	}
@@ -2911,12 +3272,13 @@ export class PigmentMeltEngine {
 		});
 	}
 
-	/** Paint a crisp-edged feathered watercolor cauliflower backrun where colors cross or drips coalesce */
+	/** Paint a feathered watercolor cauliflower backrun with tooth-broken capillary edge & mineral granulation */
 	private stampWetMixBloomOnTiles(
 		pageX: number,
 		pageY: number,
 		rgb: RGB,
 		isLight: boolean,
+		granulation: number,
 		radius: number
 	): void {
 		const rad = clamp(radius, 6.5, 16.5);
@@ -2926,16 +3288,16 @@ export class PigmentMeltEngine {
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		const rimR = isLight ? Math.min(255, r + 6) : Math.max(0, Math.round(r * 0.62));
-		const rimG = isLight ? Math.min(255, g + 6) : Math.max(0, Math.round(g * 0.62));
-		const rimB = isLight ? Math.min(255, b + 6) : Math.max(0, Math.round(b * 0.62));
-		const fillAlpha = isLight ? 0.36 : 0.28;
-		const rimAlpha = isLight ? 0.32 : 0.42;
+		const rimR = isLight ? Math.min(255, r + 6) : Math.max(0, Math.round(r * 0.6));
+		const rimG = isLight ? Math.min(255, g + 6) : Math.max(0, Math.round(g * 0.6));
+		const rimB = isLight ? Math.min(255, b + 6) : Math.max(0, Math.round(b * 0.6));
+		const fillAlpha = isLight ? 0.36 : granulation < 0.35 ? 0.3 : 0.26;
+		const rimAlpha = isLight ? 0.28 : 0.4;
 
 		this.waxEngine.withTilesInYRange(pageY - rad - 5, pageY + rad + 5, true, (ctx, top) => {
 			const ly = pageY - top;
 			ctx.save();
-			this.traceOrganicCloudPath(
+			const pts = this.traceOrganicCloudPath(
 				ctx,
 				pageX,
 				ly,
@@ -2949,32 +3311,55 @@ export class PigmentMeltEngine {
 				onPhoto,
 				rad * 1.15
 			);
-			// Translucent watercolor cauliflower body (lighter inside, concentrated capillary tide-rim!)
+			// Translucent watercolor cauliflower body (luminous inside, concentrated capillary tide-rim!)
 			const grad = ctx.createRadialGradient(pageX, ly, rad * 0.12, pageX, ly, rad * 1.02);
-			grad.addColorStop(0, `rgba(${r},${g},${b},${(fillAlpha * 0.72).toFixed(3)})`);
+			grad.addColorStop(0, `rgba(${r},${g},${b},${(fillAlpha * 0.68).toFixed(3)})`);
 			grad.addColorStop(0.76, `rgba(${r},${g},${b},${fillAlpha.toFixed(3)})`);
-			grad.addColorStop(1, `rgba(${rimR},${rimG},${rimB},${(fillAlpha * 1.25).toFixed(3)})`);
+			grad.addColorStop(1, `rgba(${rimR},${rimG},${rimB},${(fillAlpha * 1.24).toFixed(3)})`);
 			ctx.fillStyle = grad;
 			ctx.fill();
 
-			// Crisp capillary backrun "coffee-ring" edge right along the cauliflower contour
-			ctx.strokeStyle = `rgba(${rimR},${rimG},${rimB},${rimAlpha.toFixed(3)})`;
-			ctx.lineWidth = onPhoto ? 0.85 : 1.1;
-			ctx.stroke();
+			// Tooth-broken capillary backrun tide-mark (NEVER a continuous uniform vector outline!)
+			this.stampToothBrokenCapillaryRim(ctx, pts, top, rimR, rimG, rimB, rimAlpha, onPhoto, true, true);
+
+			// Heavy mineral pigment flocculation into recessed cotton-rag valleys
+			if (!onPhoto && !isLight && granulation > 0.42) {
+				this.stampMineralGranulation(
+					ctx,
+					pageX,
+					ly,
+					top,
+					rad * 0.85,
+					rad * 0.85,
+					rimR,
+					rimG,
+					rimB,
+					granulation,
+					fillAlpha * 1.05,
+					seed + 251,
+					14
+				);
+			}
 			ctx.restore();
 		});
 	}
 
 	/**
-	 * Paint a CRISP-EDGED ORGANIC WATERCOLOR RIBBON onto z:2 document tiles.
-	 * Zero fuzzy airbrush cylinders, zero bright silver-thermometer center lines,
-	 * zero horizontal ladder-rung overlap seams, zero harsh twin-rail cartoon outlines!
+	 * Paint a seamlessly joined organic watercolor ribbon onto z:2 document tiles.
+	 * Uses continuous shared vertex normals (nx0, ny0) -> (nx1, ny1) so curved segments join
+	 * vertex-to-vertex with ZERO polygon kinks and ZERO horizontal ladder-rung overlap seams!
+	 * Differentiates heavy mineral granulation (cobalt, umber, verdigris, charcoal) from
+	 * smooth luminous dye glazes (red, violet, ochre).
 	 */
 	private paintTrailSegmentOnTiles(
 		x0: number,
 		y0: number,
 		x1: number,
 		y1: number,
+		nx0: number,
+		ny0: number,
+		nx1: number,
+		ny1: number,
 		width0: number,
 		width1: number,
 		edgeOffL0: number,
@@ -2984,6 +3369,7 @@ export class PigmentMeltEngine {
 		rgb: RGB,
 		alpha: number,
 		isLight: boolean,
+		granulation: number,
 		onPhoto = false
 	): void {
 		const maxW =
@@ -2991,61 +3377,64 @@ export class PigmentMeltEngine {
 			Math.max(Math.abs(edgeOffL0), Math.abs(edgeOffR0), Math.abs(edgeOffL1), Math.abs(edgeOffR1));
 		const minY = Math.min(y0, y1) - maxW - 4;
 		const maxY = Math.max(y0, y1) + maxW + 4;
-		const dx = x1 - x0;
-		const dy = y1 - y0;
-		const segLen = Math.hypot(dx, dy);
+		const segLen = Math.hypot(x1 - x0, y1 - y0);
 		if (segLen < 0.25) return;
 
-		// Unit normal perpendicular to segment direction
-		const nx = -dy / segLen;
-		const ny = dx / segLen;
 		const midX = (x0 + x1) * 0.5;
 		const midY = (y0 + y1) * 0.5;
+		const midNx = (nx0 + nx1) * 0.5;
+		const midNy = (ny0 + ny1) * 0.5;
 		const tooth = this.waxEngine.samplePaperTooth(midX, midY);
 
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		// Delicate darkened capillary "coffee-ring" edge for colored pigments; soft creamy edge for Chalk White
-		const rimR = isLight ? Math.min(255, r + 4) : Math.max(0, Math.round(r * 0.66));
-		const rimG = isLight ? Math.min(255, g + 4) : Math.max(0, Math.round(g * 0.66));
-		const rimB = isLight ? Math.min(255, b + 3) : Math.max(0, Math.round(b * 0.66));
+		const rimR = isLight ? Math.min(255, r + 4) : Math.max(0, Math.round(r * 0.62));
+		const rimG = isLight ? Math.min(255, g + 4) : Math.max(0, Math.round(g * 0.62));
+		const rimB = isLight ? Math.min(255, b + 3) : Math.max(0, Math.round(b * 0.62));
+		// Dye-like pigments glow slightly warmer/brighter inside the translucent wash center
+		const coreR = !isLight && granulation < 0.35 ? Math.min(255, Math.round(r * 1.06 + 5)) : r;
+		const coreG = !isLight && granulation < 0.35 ? Math.min(255, Math.round(g * 1.05 + 4)) : g;
+		const coreB = !isLight && granulation < 0.35 ? Math.min(255, Math.round(b * 1.04 + 3)) : b;
 
 		const wL0 = Math.max(0.65, width0 + edgeOffL0);
 		const wR0 = Math.max(0.65, width0 + edgeOffR0);
 		const wL1 = Math.max(0.65, width1 + edgeOffL1);
 		const wR1 = Math.max(0.65, width1 + edgeOffR1);
 
-		// Edge-to-edge join (ZERO longitudinal quad overlap so translucent frames NEVER stack horizontal ladder rungs!)
-		const toothMottle = onPhoto ? 0.92 + (1 - tooth) * 0.16 : 0.7 + (1 - tooth) * 0.5;
+		const toothMottle = onPhoto
+			? 0.92 + (1 - tooth) * 0.14
+			: granulation < 0.35
+				? 0.8 + (1 - tooth) * 0.34 // Smooth luminous dye glaze
+				: 0.64 + (1 - tooth) * 0.58; // Richer mineral tooth variation
 		const fillAlpha = clamp(alpha * 0.78 * toothMottle, 0.1, isLight ? 0.52 : 0.44);
-		const edgeAlpha = clamp(fillAlpha * (isLight ? 1.12 : 1.32), 0.14, isLight ? 0.58 : 0.56);
+		const edgeAlpha = clamp(fillAlpha * (isLight ? 1.1 : 1.28), 0.13, isLight ? 0.56 : 0.54);
 
 		this.waxEngine.withTilesInYRange(minY, maxY, true, (ctx, top) => {
-			const lx0 = x0 + nx * wL0;
-			const ly0 = y0 - top + ny * wL0;
-			const lx1 = x1 + nx * wL1;
-			const ly1 = y1 - top + ny * wL1;
-			const rx1 = x1 - nx * wR1;
-			const ry1 = y1 - top - ny * wR1;
-			const rx0 = x0 - nx * wR0;
-			const ry0 = y0 - top - ny * wR0;
+			// Exact shared-normal quad vertices (zero curve kinks, zero overlap seams!)
+			const lx0 = x0 + nx0 * wL0;
+			const ly0 = y0 - top + ny0 * wL0;
+			const lx1 = x1 + nx1 * wL1;
+			const ly1 = y1 - top + ny1 * wL1;
+			const rx1 = x1 - nx1 * wR1;
+			const ry1 = y1 - top - ny1 * wR1;
+			const rx0 = x0 - nx0 * wR0;
+			const ry0 = y0 - top - ny0 * wR0;
 
 			ctx.save();
 
-			// 1. Crisp-edged translucent watercolor ribbon with natural cross-width capillary meniscus gradient
-			//    (subtly richer pigment concentrated right inside left/right boundaries, mottled translucent center!)
+			// 1. Translucent watercolor ribbon with natural cross-width capillary meniscus gradient
 			const midW = Math.max(1.0, (wL0 + wR0 + wL1 + wR1) * 0.25);
 			const crossGrad = ctx.createLinearGradient(
-				midX + nx * midW,
-				midY - top + ny * midW,
-				midX - nx * midW,
-				midY - top - ny * midW
+				midX + midNx * midW,
+				midY - top + midNy * midW,
+				midX - midNx * midW,
+				midY - top - midNy * midW
 			);
 			crossGrad.addColorStop(0, `rgba(${rimR},${rimG},${rimB},${edgeAlpha.toFixed(3)})`);
-			crossGrad.addColorStop(0.22, `rgba(${r},${g},${b},${(fillAlpha * 0.86).toFixed(3)})`);
-			crossGrad.addColorStop(0.5, `rgba(${r},${g},${b},${(fillAlpha * 0.74).toFixed(3)})`);
-			crossGrad.addColorStop(0.78, `rgba(${r},${g},${b},${(fillAlpha * 0.86).toFixed(3)})`);
+			crossGrad.addColorStop(0.24, `rgba(${r},${g},${b},${(fillAlpha * 0.86).toFixed(3)})`);
+			crossGrad.addColorStop(0.5, `rgba(${coreR},${coreG},${coreB},${(fillAlpha * 0.72).toFixed(3)})`);
+			crossGrad.addColorStop(0.76, `rgba(${r},${g},${b},${(fillAlpha * 0.86).toFixed(3)})`);
 			crossGrad.addColorStop(1, `rgba(${rimR},${rimG},${rimB},${edgeAlpha.toFixed(3)})`);
 
 			ctx.beginPath();
@@ -3057,26 +3446,59 @@ export class PigmentMeltEngine {
 			ctx.fillStyle = crossGrad;
 			ctx.fill();
 
-			// 2. Whisper-delicate broken capillary tide-line inside colored watercolor edges (skipped on Chalk White)
-			if (!isLight && tooth < 0.74) {
-				ctx.strokeStyle = `rgba(${rimR},${rimG},${rimB},${(fillAlpha * 0.52).toFixed(3)})`;
-				ctx.lineWidth = onPhoto ? 0.55 : 0.65;
-				ctx.lineCap = 'butt';
-				ctx.beginPath();
-				ctx.moveTo(lx0 - nx * 0.25, ly0 - ny * 0.25);
-				ctx.lineTo(lx1 - nx * 0.25, ly1 - ny * 0.25);
-				ctx.moveTo(rx0 + nx * 0.25, ry0 + ny * 0.25);
-				ctx.lineTo(rx1 + nx * 0.25, ry1 + ny * 0.25);
-				ctx.stroke();
+			// 2. Tooth-broken capillary edge pigment gathers (replaces uniform twin-rail stroked outlines!)
+			if (!isLight) {
+				const edgeSteps = Math.max(1, Math.min(4, Math.ceil(segLen / 2.6)));
+				for (let s = 0; s < edgeSteps; s++) {
+					const t = (s + 0.5) / edgeSteps;
+					const exL = lx0 + (lx1 - lx0) * t;
+					const eyL = ly0 + (ly1 - ly0) * t;
+					const toothL = this.waxEngine.samplePaperTooth(exL, eyL + top);
+					if (toothL < (onPhoto ? 0.78 : 0.62)) {
+						const tf = ((onPhoto ? 0.78 : 0.62) - toothL) / (onPhoto ? 0.78 : 0.62);
+						const ea = clamp(fillAlpha * (0.34 + tf * 0.72), 0.05, 0.44);
+						ctx.fillStyle = `rgba(${rimR},${rimG},${rimB},${ea.toFixed(3)})`;
+						ctx.beginPath();
+						ctx.arc(exL, eyL, (onPhoto ? 0.42 : 0.52) + tf * 0.65, 0, Math.PI * 2);
+						ctx.fill();
+					}
+
+					const exR = rx0 + (rx1 - rx0) * t;
+					const eyR = ry0 + (ry1 - ry0) * t;
+					const toothR = this.waxEngine.samplePaperTooth(exR, eyR + top);
+					if (toothR < (onPhoto ? 0.78 : 0.62)) {
+						const tf = ((onPhoto ? 0.78 : 0.62) - toothR) / (onPhoto ? 0.78 : 0.62);
+						const ea = clamp(fillAlpha * (0.34 + tf * 0.72), 0.05, 0.44);
+						ctx.fillStyle = `rgba(${rimR},${rimG},${rimB},${ea.toFixed(3)})`;
+						ctx.beginPath();
+						ctx.arc(exR, eyR, (onPhoto ? 0.42 : 0.52) + tf * 0.65, 0, Math.PI * 2);
+						ctx.fill();
+					}
+				}
 			}
 
-			// 3. Subtle cotton-rag pigment granulation pocket inside valleys (alabaster only)
-			if (!onPhoto && !isLight && tooth < 0.44 && width1 > 1.35) {
-				const grainAlpha = clamp(fillAlpha * 0.45, 0.05, 0.18);
-				ctx.fillStyle = `rgba(${rimR},${rimG},${rimB},${grainAlpha.toFixed(3)})`;
-				const gx = midX + (tooth - 0.22) * width1 * 1.05;
-				const gy = midY - top;
-				ctx.fillRect(gx - 0.75, gy - 0.65, 1.5, 1.3);
+			// 3. Heavy mineral pigment granulation settling into recessed cotton-rag valleys
+			//    (Prussian Cobalt, Burnt Umber, Verdigris, Lamp Charcoal — never on glossy satin photos!)
+			if (!onPhoto && !isLight && granulation > 0.42 && midW > 1.05) {
+				const granStrength = clamp((granulation - 0.36) / 0.56, 0, 1);
+				const granCount = Math.max(1, Math.min(5, Math.ceil(segLen * 0.45 * granStrength)));
+				const seed = Math.floor(midX * 31 + midY * 57);
+				for (let k = 0; k < granCount; k++) {
+					const along = hashFloat(seed + k * 29);
+					const across = (hashFloat(seed + k * 61 + 5) - 0.5) * 1.65;
+					const cxP = x0 + (x1 - x0) * along;
+					const cyP = y0 + (y1 - y0) * along;
+					const gx = cxP + midNx * midW * across;
+					const gy = cyP + midNy * midW * across;
+					const gt = this.waxEngine.samplePaperTooth(gx, gy);
+					if (gt > 0.47) continue; // Strictly flocculate into recessed paper valleys
+					const depth = (0.47 - gt) / 0.47;
+					const ga = clamp(fillAlpha * granStrength * (0.45 + depth * 0.9), 0.06, 0.44);
+					const gw = 0.75 + depth * 1.1;
+					const gh = 0.65 + depth * 0.95;
+					ctx.fillStyle = `rgba(${rimR},${rimG},${rimB},${ga.toFixed(3)})`;
+					ctx.fillRect(gx - gw * 0.5, gy - top - gh * 0.5, gw, gh);
+				}
 			}
 
 			ctx.restore();
@@ -3084,8 +3506,8 @@ export class PigmentMeltEngine {
 	}
 
 	/**
-	 * Stamp the final arrested bulbous teardrop bead with crisp fluid boundary and
-	 * rich capillary pigment pooling along the bottom meniscus belly onto z:2 tiles.
+	 * Stamp an ASYMMETRIC, PAPER-TOOTH-WARPED CAPILLARY MENISCUS POOL when a drip arrests/dries.
+	 * Permanently bans symmetric Bezier teardrop icons and hard uniform dark vector borders!
 	 */
 	private stampPooledTeardropOnTiles(
 		pageX: number,
@@ -3094,62 +3516,127 @@ export class PigmentMeltEngine {
 		angle: number,
 		rgb: RGB,
 		isLight: boolean,
-		strength: number
+		granulation: number,
+		strength: number,
+		onPhoto = false
 	): void {
 		const r = Math.round(rgb.r);
 		const g = Math.round(rgb.g);
 		const b = Math.round(rgb.b);
-		const darkR = isLight ? Math.max(0, Math.round(r * 0.9)) : Math.max(0, Math.round(r * 0.58));
-		const darkG = isLight ? Math.max(0, Math.round(g * 0.89)) : Math.max(0, Math.round(g * 0.58));
-		const darkB = isLight ? Math.max(0, Math.round(b * 0.87)) : Math.max(0, Math.round(b * 0.58));
+		const darkR = isLight ? Math.max(0, Math.round(r * 0.9)) : Math.max(0, Math.round(r * 0.56));
+		const darkG = isLight ? Math.max(0, Math.round(g * 0.89)) : Math.max(0, Math.round(g * 0.56));
+		const darkB = isLight ? Math.max(0, Math.round(b * 0.87)) : Math.max(0, Math.round(b * 0.56));
 
 		const tooth = this.waxEngine.samplePaperTooth(pageX, pageY);
-		const bodyAlpha = clamp(strength * (isLight ? 0.74 : 0.64) * (0.86 + (1 - tooth) * 0.24), 0.32, 0.86);
-		const rimAlpha = clamp(bodyAlpha * 1.18, 0.42, 0.92);
-		const pad = radius + 5;
+		const bodyAlpha = clamp(strength * (isLight ? 0.7 : 0.6) * (0.84 + (1 - tooth) * 0.26), 0.28, 0.82);
+		const rimAlpha = clamp(bodyAlpha * 0.95, 0.28, 0.78);
+		const pad = radius * 1.55 + 6;
+		const seed = Math.floor(pageX * 47 + pageY * 83 + radius * 19);
+		const rot = clamp(angle - Math.PI * 0.5, -0.35, 0.35);
+		const cosR = Math.cos(rot);
+		const sinR = Math.sin(rot);
+
+		// Build an asymmetric 18-lobe paper-tooth-warped capillary meniscus pool
+		const lobes = 18;
+		const pA = hashFloat(seed + 7) * Math.PI * 2;
+		const pB = hashFloat(seed + 19) * Math.PI * 2;
+		const pC = hashFloat(seed + 41) * Math.PI * 2;
+		const skewX = (hashFloat(seed + 67) - 0.5) * 0.24;
+		const toothAmp = onPhoto ? 0.12 : 0.38;
 
 		this.waxEngine.withTilesInYRange(pageY - pad, pageY + pad, true, (ctx, top) => {
 			const ly = pageY - top;
+			const pts: Array<{ x: number; y: number }> = [];
+
+			for (let i = 0; i < lobes; i++) {
+				const theta = (i / lobes) * Math.PI * 2;
+				const cT = Math.cos(theta);
+				const sT = Math.sin(theta);
+				// Gravity bottom pools fuller & slightly wider; top shoulder tapers softly into the starved neck
+				const gravityShape = sT > 0 ? 1.0 + sT * 0.26 : 0.84 + (1 + sT) * 0.16;
+				const shoulderPinch = sT < -0.55 ? 0.82 : 1.0;
+
+				const sampleWX = pageX + cT * radius * 0.92;
+				const sampleWY = pageY + sT * radius * 1.06;
+				const localTooth = this.waxEngine.samplePaperTooth(sampleWX, sampleWY);
+
+				// Irregular cotton-fiber outward capillary wicking at micro-angles
+				const microWick =
+					0.82 +
+					Math.sin(theta * 2 + pA) * (onPhoto ? 0.08 : 0.15) +
+					Math.cos(theta * 3 - pB) * (onPhoto ? 0.06 : 0.12) +
+					Math.sin(theta * 5 + pC) * (onPhoto ? 0.03 : 0.08) +
+					(0.5 - localTooth) * toothAmp;
+
+				const radLocal = clamp(radius * gravityShape * shoulderPinch * microWick, radius * 0.46, radius * 1.42);
+				const lx = (cT + skewX * (sT + 0.6)) * radLocal * 0.94;
+				const lyRel = sT * radLocal * 1.08;
+				pts.push({
+					x: pageX + lx * cosR - lyRel * sinR,
+					y: ly + lx * sinR + lyRel * cosR,
+				});
+			}
+
 			ctx.save();
-			ctx.translate(pageX, ly);
-			ctx.rotate(angle - Math.PI * 0.5);
+			ctx.beginPath();
+			const last = pts[pts.length - 1];
+			const first = pts[0];
+			ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+			for (let i = 0; i < pts.length; i++) {
+				const curr = pts[i];
+				const next = pts[(i + 1) % pts.length];
+				ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+			}
+			ctx.closePath();
 
-			// Heavy bulbous bottom meniscus belly tapering cleanly up into the starved neck
-			const rx = radius * 0.92;
-			const ry = radius * 1.16;
-			const traceDrop = () => {
-				ctx.beginPath();
-				ctx.moveTo(0, -ry * 1.24);
-				ctx.bezierCurveTo(rx * 0.42, -ry * 0.55, rx * 1.18, ry * 0.16, rx * 0.94, ry * 0.66);
-				ctx.bezierCurveTo(rx * 0.7, ry * 1.06, -rx * 0.7, ry * 1.06, -rx * 0.94, ry * 0.66);
-				ctx.bezierCurveTo(-rx * 1.18, ry * 0.16, -rx * 0.42, -ry * 0.55, 0, -ry * 1.24);
-				ctx.closePath();
-			};
-
-			// Translucent watercolor interior pooling darker toward the lower gravity front
-			const grad = ctx.createRadialGradient(0, -ry * 0.22, radius * 0.1, 0, ry * 0.28, ry * 1.06);
-			grad.addColorStop(0, `rgba(${r},${g},${b},${(bodyAlpha * 0.56).toFixed(3)})`);
-			grad.addColorStop(0.65, `rgba(${r},${g},${b},${(bodyAlpha * 0.88).toFixed(3)})`);
-			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},${rimAlpha.toFixed(3)})`);
-
-			traceDrop();
+			// Translucent watercolor pool deepening smoothly toward the lower gravity front
+			const grad = ctx.createRadialGradient(
+				pageX - radius * 0.14,
+				ly - radius * 0.26,
+				radius * 0.12,
+				pageX,
+				ly + radius * 0.26,
+				radius * 1.28
+			);
+			grad.addColorStop(0, `rgba(${r},${g},${b},${(bodyAlpha * 0.52).toFixed(3)})`);
+			grad.addColorStop(0.62, `rgba(${r},${g},${b},${(bodyAlpha * 0.86).toFixed(3)})`);
+			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},${(bodyAlpha * 1.08).toFixed(3)})`);
 			ctx.fillStyle = grad;
 			ctx.fill();
 
-			// Crisp surface-tension capillary "coffee-ring" rim all around the bulbous belly
-			traceDrop();
-			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},${(rimAlpha * 0.85).toFixed(3)})`;
-			ctx.lineWidth = Math.max(0.85, radius * 0.18);
-			ctx.stroke();
+			// Tooth-broken capillary pigment rim (ZERO uniform vector stroke outline!)
+			this.stampToothBrokenCapillaryRim(ctx, pts, top, darkR, darkG, darkB, rimAlpha, onPhoto, true, true);
+
+			// Heavy mineral pigment flocculation settling inside the dried pool's recessed valleys
+			if (!onPhoto && !isLight && granulation > 0.42) {
+				this.stampMineralGranulation(
+					ctx,
+					pageX,
+					ly + radius * 0.12,
+					top,
+					radius * 0.88,
+					radius * 0.96,
+					darkR,
+					darkG,
+					darkB,
+					granulation,
+					bodyAlpha * 0.95,
+					seed + 311,
+					12
+				);
+			}
 
 			ctx.restore();
 		});
 	}
 
 	/**
-	 * Render glistening swelling & actively sliding liquid pigment heads on the
-	 * transient z:2 canvas inside `.wax-stage` (hidden immediately once drips settle).
-	 * Specular liquid gloss lives EXCLUSIVELY on this active moving bottom meniscus bead!
+	 * Render optically grounded 3D liquid pigment droplets sitting ON the vertical gallery wall.
+	 * Strictly matches upper-left museum skylight:
+	 *  1. Soft directional down-right drop shadow (+1.2px, +1.8px)
+	 *  2. Translucent depth-darkened pigment dome (ZERO hard dark vector outline stroke!)
+	 *  3. Soft warm bright refracted caustic glowing inside the lower-right meniscus belly
+	 *  4. Delicate asymmetric upper-left skylight rim sheen (ZERO comic-book white beans/dots!)
 	 */
 	private renderLiveBeads(): void {
 		const ctx = this.liveCtx;
@@ -3171,69 +3658,136 @@ export class PigmentMeltEngine {
 			const r = Math.round(d.r);
 			const g = Math.round(d.g);
 			const b = Math.round(d.b);
-			const darkR = d.isLight ? Math.max(0, Math.round(r * 0.88)) : Math.max(0, Math.round(r * 0.56));
-			const darkG = d.isLight ? Math.max(0, Math.round(g * 0.87)) : Math.max(0, Math.round(g * 0.56));
-			const darkB = d.isLight ? Math.max(0, Math.round(b * 0.85)) : Math.max(0, Math.round(b * 0.56));
+			const darkR = d.isLight ? Math.max(0, Math.round(r * 0.84)) : Math.max(0, Math.round(r * 0.5));
+			const darkG = d.isLight ? Math.max(0, Math.round(g * 0.83)) : Math.max(0, Math.round(g * 0.5));
+			const darkB = d.isLight ? Math.max(0, Math.round(b * 0.8)) : Math.max(0, Math.round(b * 0.5));
+			// Refracted warm caustic mixes museum skylight with transmitted pigment color
+			const causticR = Math.min(255, Math.round(r * 0.45 + 155));
+			const causticG = Math.min(255, Math.round(g * 0.45 + 150));
+			const causticB = Math.min(255, Math.round(b * 0.42 + 138));
 
-			const rad = clamp(d.radius, 2.0, 8.2);
+			const rad = clamp(d.radius, 2.0, 8.0);
 			const speed = Math.hypot(d.vx, d.vy);
 			const isCaughtOnSeam = d.edgeCatchTimer > 0 && d.edgeCatchKind !== 'none';
 			const stretch = isCaughtOnSeam
 				? d.edgeCatchKind === 'photo_bottom'
-					? 1.24
-					: 0.82
+					? 1.22
+					: 0.8
 				: d.state === 'running'
-					? 1.08 + Math.min(0.42, speed * (d.onPhoto ? 0.003 : 0.0026))
+					? 1.08 + Math.min(0.4, speed * (d.onPhoto ? 0.0028 : 0.0024))
 					: 1.04;
-			const angle = !isCaughtOnSeam && speed > 5 ? Math.atan2(d.vy, d.vx) - Math.PI * 0.5 : 0;
-			const alpha = clamp(0.62 + d.pigmentLoad * 0.32, 0.56, 0.94);
+			const angle = !isCaughtOnSeam && speed > 5 ? clamp(Math.atan2(d.vy, d.vx) - Math.PI * 0.5, -0.35, 0.35) : 0;
+			const alpha = clamp(0.56 + d.pigmentLoad * 0.32, 0.5, 0.88);
+			const rx = rad * (isCaughtOnSeam && d.edgeCatchKind !== 'photo_bottom' ? 1.3 : 0.94);
+			const ry = rad * stretch;
+
+			// Subtle organic per-bead asymmetry so beads never read like stamped icons
+			const asym = Math.sin(d.noisePhase + d.y * 0.025) * 0.1;
+
+			const traceOrganicDome = (ox: number, oy: number, scale: number) => {
+				const srx = rx * scale;
+				const sry = ry * scale;
+				const leftBulge = 1 + asym;
+				const rightBulge = 1 - asym;
+				ctx.beginPath();
+				ctx.moveTo(ox, oy - sry * 1.12);
+				ctx.bezierCurveTo(
+					ox + srx * 0.52 * rightBulge,
+					oy - sry * 0.58,
+					ox + srx * 1.14 * rightBulge,
+					oy + sry * 0.12,
+					ox + srx * 0.92 * rightBulge,
+					oy + sry * 0.66
+				);
+				ctx.bezierCurveTo(
+					ox + srx * 0.68,
+					oy + sry * 1.04,
+					ox - srx * 0.68,
+					oy + sry * 1.04,
+					ox - srx * 0.92 * leftBulge,
+					oy + sry * 0.66
+				);
+				ctx.bezierCurveTo(
+					ox - srx * 1.14 * leftBulge,
+					oy + sry * 0.12,
+					ox - srx * 0.52 * leftBulge,
+					oy - sry * 0.58,
+					ox,
+					oy - sry * 1.12
+				);
+				ctx.closePath();
+			};
 
 			ctx.save();
 			ctx.translate(vx, vy);
 			ctx.rotate(angle);
 
-			// Bulbous leading liquid droplet body (narrow starved top pinch -> heavy swollen bottom belly!)
-			const rx = rad * (isCaughtOnSeam && d.edgeCatchKind !== 'photo_bottom' ? 1.32 : 0.96);
-			const ry = rad * stretch;
-			const traceHead = () => {
-				ctx.beginPath();
-				ctx.moveTo(0, -ry * 1.28);
-				ctx.bezierCurveTo(rx * 0.44, -ry * 0.56, rx * 1.2, ry * 0.14, rx * 0.96, ry * 0.68);
-				ctx.bezierCurveTo(rx * 0.72, ry * 1.08, -rx * 0.72, ry * 1.08, -rx * 0.96, ry * 0.68);
-				ctx.bezierCurveTo(-rx * 1.2, ry * 0.14, -rx * 0.44, -ry * 0.56, 0, -ry * 1.28);
-				ctx.closePath();
-			};
+			// 1. Soft directional down-right contact/drop shadow (+1.2px, +1.8px matching upper-left skylight)
+			const shScale = clamp(rad / 4.2, 0.72, 1.38);
+			const shOffX = 1.2 * shScale;
+			const shOffY = 1.8 * shScale;
+			const shGrad = ctx.createRadialGradient(
+				shOffX,
+				shOffY + ry * 0.14,
+				rad * 0.15,
+				shOffX,
+				shOffY + ry * 0.18,
+				Math.max(rx, ry) * 1.28
+			);
+			shGrad.addColorStop(0, `rgba(${Math.round(darkR * 0.35 + 18)},${Math.round(darkG * 0.35 + 16)},${Math.round(darkB * 0.35 + 14)},${(alpha * 0.32).toFixed(3)})`);
+			shGrad.addColorStop(0.58, `rgba(28, 25, 22, ${(alpha * 0.16).toFixed(3)})`);
+			shGrad.addColorStop(1, 'rgba(28, 25, 22, 0)');
+			ctx.fillStyle = shGrad;
+			ctx.beginPath();
+			ctx.ellipse(shOffX, shOffY + ry * 0.14, rx * 1.18, ry * 1.12, 0, 0, Math.PI * 2);
+			ctx.fill();
 
-			const bodyGrad = ctx.createRadialGradient(-rx * 0.18, -ry * 0.2, rad * 0.1, 0, ry * 0.24, ry * 1.08);
-			bodyGrad.addColorStop(0, `rgba(${r},${g},${b},${(alpha * 0.64).toFixed(3)})`);
-			bodyGrad.addColorStop(0.64, `rgba(${r},${g},${b},${(alpha * 0.9).toFixed(3)})`);
-			bodyGrad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},${(alpha * 0.98).toFixed(3)})`);
-
-			traceHead();
+			// 2. Translucent 3D pigment body with optical depth darkening at the base & total-internal-reflection rim
+			//    (NO hard ctx.stroke() vector border!)
+			traceOrganicDome(0, 0, 1.0);
+			const bodyGrad = ctx.createRadialGradient(-rx * 0.22, -ry * 0.24, rad * 0.12, 0, ry * 0.26, Math.max(rx, ry) * 1.14);
+			bodyGrad.addColorStop(0, `rgba(${r},${g},${b},${(alpha * 0.56).toFixed(3)})`);
+			bodyGrad.addColorStop(0.58, `rgba(${r},${g},${b},${(alpha * 0.84).toFixed(3)})`);
+			bodyGrad.addColorStop(0.86, `rgba(${darkR},${darkG},${darkB},${(alpha * 0.94).toFixed(3)})`);
+			bodyGrad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},${(alpha * 0.72).toFixed(3)})`);
 			ctx.fillStyle = bodyGrad;
 			ctx.fill();
 
-			// Crisp surface-tension meniscus rim & lower refracted belly shadow
-			traceHead();
-			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},${(alpha * 0.82).toFixed(3)})`;
-			ctx.lineWidth = Math.max(0.85, rad * 0.18);
-			ctx.stroke();
+			// Clip internal optical caustics & edge sheen strictly inside the liquid meniscus dome
+			ctx.save();
+			traceOrganicDome(0, 0, 0.96);
+			ctx.clip();
 
-			// Specular wet liquid highlight RESERVED EXCLUSIVELY for the active moving bottom meniscus bead!
-			const sheenBoost = d.onPhoto ? 0.24 : 0.08;
-			const sheenAlpha = clamp(0.38 + d.waterContent * 0.34 + sheenBoost, 0.34, 0.9);
-			ctx.fillStyle = `rgba(255, 253, 248, ${sheenAlpha.toFixed(3)})`;
+			// 3. Soft bright refracted caustic glowing inside the lower-right meniscus belly
+			//    (where upper-left museum skylight focuses through the translucent droplet lens)
+			const cX = rx * 0.22;
+			const cY = ry * 0.38;
+			const cRad = Math.max(1.4, rad * 0.74);
+			const causticAlpha = clamp(0.32 + d.waterContent * 0.36 + (d.onPhoto ? 0.14 : 0), 0.28, 0.78);
+			const causticGrad = ctx.createRadialGradient(cX, cY, 0.1, cX, cY, cRad);
+			causticGrad.addColorStop(0, `rgba(${causticR},${causticG},${causticB},${causticAlpha.toFixed(3)})`);
+			causticGrad.addColorStop(0.55, `rgba(${causticR},${causticG},${causticB},${(causticAlpha * 0.38).toFixed(3)})`);
+			causticGrad.addColorStop(1, `rgba(${causticR},${causticG},${causticB},0)`);
+			ctx.fillStyle = causticGrad;
 			ctx.beginPath();
-			ctx.ellipse(-rx * 0.28, ry * 0.08, Math.max(0.8, rx * 0.24), Math.max(1.0, ry * 0.3), -0.24, 0, Math.PI * 2);
+			ctx.ellipse(cX, cY, cRad * 0.96, cRad * 0.78, -0.32, 0, Math.PI * 2);
 			ctx.fill();
 
-			if (d.onPhoto || d.role === 'hero') {
-				ctx.fillStyle = `rgba(255, 255, 255, ${(sheenAlpha * 0.84).toFixed(3)})`;
-				ctx.beginPath();
-				ctx.arc(-rx * 0.32, -ry * 0.12, Math.max(0.6, rad * 0.15), 0, Math.PI * 2);
-				ctx.fill();
-			}
+			// 4. Delicate asymmetric upper-left skylight rim sheen (soft curved gradient, NEVER a cartoon white oval!)
+			const rimX = -rx * 0.38;
+			const rimY = -ry * 0.26;
+			const rimRad = Math.max(1.0, rad * 0.52);
+			const sheenAlpha = clamp(0.26 + d.waterContent * 0.32 + (d.onPhoto ? 0.18 : 0.04), 0.24, 0.72);
+			const rimGrad = ctx.createRadialGradient(rimX, rimY, 0.08, rimX, rimY, rimRad);
+			rimGrad.addColorStop(0, `rgba(255, 253, 246, ${sheenAlpha.toFixed(3)})`);
+			rimGrad.addColorStop(0.45, `rgba(255, 252, 244, ${(sheenAlpha * 0.35).toFixed(3)})`);
+			rimGrad.addColorStop(1, 'rgba(255, 252, 244, 0)');
+			ctx.fillStyle = rimGrad;
+			ctx.beginPath();
+			ctx.ellipse(rimX, rimY, rimRad * 0.56, rimRad * 1.05, 0.36, 0, Math.PI * 2);
+			ctx.fill();
 
+			ctx.restore();
 			ctx.restore();
 		}
 

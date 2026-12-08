@@ -1,7 +1,13 @@
 import type { WaxPaperEngine } from './engine';
+import type { CrayonFloorPhysics, FloorObstacle } from './floor-physics';
 import type { KnockableTypeEngine } from './knockable-type';
 import type { CleanableDripPath, PigmentMeltEngine } from './pigment-melt';
 import type { WaterSpillEngine } from './water-spill';
+import {
+	WorldGravityGeometry,
+	type WorldLedge,
+	type WorldLedgeMaterial,
+} from './world-gravity';
 
 interface ClusteredDripMember {
 	id: number;
@@ -39,6 +45,13 @@ interface WringFleck {
 	maxLife: number;
 }
 
+interface VerletClothNode {
+	x: number;
+	y: number;
+	px: number;
+	py: number;
+}
+
 function parseHexRgb(hex: string): { r: number; g: number; b: number } {
 	const clean = hex.replace('#', '');
 	const num = Number.parseInt(clean, 16);
@@ -50,10 +63,23 @@ function parseHexRgb(hex: string): { r: number; g: number; b: number } {
 	};
 }
 
+function mixRgb(
+	a: { r: number; g: number; b: number },
+	b: { r: number; g: number; b: number },
+	t: number
+): string {
+	const r = Math.round(a.r + (b.r - a.r) * t);
+	const g = Math.round(a.g + (b.g - a.g) * t);
+	const bl = Math.round(a.b + (b.b - a.b) * t);
+	return `rgb(${r}, ${g}, ${bl})`;
+}
+
 export interface CaretakerCallbacks {
 	onPrintLift?: (lifting: boolean) => void;
 	onScrubTick?: () => void;
 	onMopTick?: () => void;
+	onFootstep?: (material: WorldLedgeMaterial) => void;
+	onLandingThud?: (impactSpeed: number) => void;
 	onComplete?: () => void;
 }
 
@@ -63,6 +89,8 @@ export interface CaretakerOptions {
 	typeEngine: KnockableTypeEngine;
 	waterEngine?: WaterSpillEngine;
 	pigmentMelt?: PigmentMeltEngine;
+	floorPhysics?: CrayonFloorPhysics;
+	worldGravity?: WorldGravityGeometry;
 	reducedMotion: boolean;
 	callbacks?: CaretakerCallbacks;
 }
@@ -131,6 +159,40 @@ type AgentPhase =
 	| 'tucking'
 	| 'done';
 
+/**
+ * Gravity-aware physical locomotion states:
+ * - 'grounded': feet locked firmly onto a WorldLedge (or live viewport floor).
+ * - 'crouch_jump': 3-4 frame anticipation crouch before launching a hop, drop, or crayon vault.
+ * - 'airborne': true vertical gravity (vy += GRAVITY * dt) with knee tuck & landing squash.
+ * - 'ledge_working': standing firmly on a ledge/floor while reaching up (tiptoes) or down over a lip.
+ * - 'wall_transit': isolated Phase 3/4 vertical-transit adapter for out-of-reach mid-wall space.
+ */
+type LocomotionState =
+	| 'grounded'
+	| 'crouch_jump'
+	| 'airborne'
+	| 'ledge_working'
+	| 'wall_transit';
+
+type VerticalTransitDirection = 'down' | 'up' | 'lateral';
+
+/**
+ * Explicit vertical-transit plan structure.
+ * Phase 3 replaces `direction === 'down'` with Verlet Rappelling Down from `WorldAnchor`s.
+ * Phase 4 replaces `direction === 'up'` with Propping & Climbing a Ladder Up from a ledge/floor.
+ */
+interface VerticalTransitPlan {
+	direction: VerticalTransitDirection;
+	targetX: number;
+	targetY: number;
+	targetLedgeId: string | null;
+	originLedgeId: string | null;
+	allowLedgeSnap: boolean;
+	climbPhase: number;
+	/** True when transiting specifically to execute mid-wall scrubbing rather than reaching another ledge */
+	midWallWork: boolean;
+}
+
 interface PrintPortal {
 	el: HTMLElement;
 	figure: HTMLElement;
@@ -143,11 +205,16 @@ interface PrintPortal {
 
 interface Wardrobe {
 	coat: string;
+	coatLight: string;
 	coatShade: string;
 	trousers: string;
+	trousersLight: string;
 	trousersBack: string;
 	skin: string;
+	skinLight: string;
+	skinShade: string;
 	hair: string;
+	hairSheen: string;
 	hairStyle: 'cropped' | 'bun' | 'tousled';
 	hasApron: boolean;
 	carryingCloth: boolean;
@@ -166,8 +233,10 @@ interface ArticulatedPose {
 	torsoAngle: number;
 	backKnee: Vec2;
 	backFoot: Vec2;
+	backFootAngle: number;
 	frontKnee: Vec2;
 	frontFoot: Vec2;
+	frontFootAngle: number;
 	backElbow: Vec2;
 	backHand: Vec2;
 	frontElbow: Vec2;
@@ -183,8 +252,11 @@ interface CaretakerAgent {
 	marginSide: -1 | 1;
 	homeX: number;
 	homeY: number;
+	homeLedgeId: string | null;
 	x: number;
 	y: number;
+	vx: number;
+	vy: number;
 	facing: -1 | 1;
 	scale: number;
 	phase: AgentPhase;
@@ -193,6 +265,7 @@ interface CaretakerAgent {
 	doubleTakeDuration: number;
 	wantsAdmire: boolean;
 	stridePhase: number;
+	lastFootstepStep: number;
 	scrubPhase: number;
 	shoveTimer: number;
 	wringTimer: number;
@@ -214,40 +287,97 @@ interface CaretakerAgent {
 	wetFootprintsRemaining: number;
 	lastWalkMopX: number | null;
 	lastWalkMopY: number | null;
+
+	// All-World Gravity Locomotion State
+	locoState: LocomotionState;
+	currentLedgeId: string | null;
+	currentLedgeY: number;
+	currentLedgeMaterial: WorldLedgeMaterial;
+	landingSquash: number;
+	crouchTimer: number;
+	crouchDuration: number;
+	pendingJumpVx: number;
+	pendingJumpVy: number;
+	pendingJumpIgnoreLedgeId: string | null;
+	pendingJumpTargetLedgeId: string | null;
+	ignoreLedgeId: string | null;
+	ignoreLedgeTimer: number;
+	airTargetLedgeId: string | null;
+	airGoalY: number;
+	floorHopCooldown: number;
+	heightOffSurface: number;
+	reachOffsetY: number;
+	hasActiveReachTarget: boolean;
+	reachTargetX: number;
+	reachTargetY: number;
+	transitPlan: VerticalTransitPlan | null;
+	waypointTimer: number;
+	lastWaypointKey: string;
+	ridingCrayonId: string | null;
+
+	// Gravity-driven 3-node mini Verlet cloth tail (world/document coordinates)
+	clothTail: [VerletClothNode, VerletClothNode, VerletClothNode];
+	clothTailInit: boolean;
 }
 
 const PRINT_SELECTORS = '.lux-hero__plate-btn, .lux-print__trigger';
 
+// Crisp miniature-scale vertical gravity (1450-1650 px/s^2)
+const GRAVITY = 1560;
+const MAX_REACH_UP = 54;
+const MAX_REACH_DOWN = 26;
+const MAX_UPWARD_HOP_HEIGHT = 68;
+const MAX_GAP_LEAP_DIST = 148;
+
+// Warm upper-left museum skylight & cool-umber studio shadow anchors
+const WARM_SKYLIGHT = { r: 255, g: 250, b: 238 };
+const COOL_UMBER_SHADOW = { r: 40, g: 34, b: 28 };
+
 const WARDROBES: readonly Wardrobe[] = [
 	{
 		coat: '#EAE5DA',
-		coatShade: '#CCC5B6',
-		trousers: '#1E1D1B',
-		trousersBack: '#121110',
+		coatLight: '#F7F4EC',
+		coatShade: '#B9B09E',
+		trousers: '#272522',
+		trousersLight: '#433F39',
+		trousersBack: '#171614',
 		skin: '#DFBFA6',
-		hair: '#1E1B18',
+		skinLight: '#F2D9C5',
+		skinShade: '#AD886E',
+		hair: '#221E1A',
+		hairSheen: '#52493F',
 		hairStyle: 'cropped',
 		hasApron: false,
 		carryingCloth: false,
 	},
 	{
-		coat: '#302F2C',
-		coatShade: '#1D1C1A',
-		trousers: '#191816',
-		trousersBack: '#100F0E',
+		coat: '#34322E',
+		coatLight: '#504C45',
+		coatShade: '#1C1B18',
+		trousers: '#1E1D1B',
+		trousersLight: '#36332E',
+		trousersBack: '#121110',
 		skin: '#C89F82',
-		hair: '#1A1715',
+		skinLight: '#E1BBA0',
+		skinShade: '#966F55',
+		hair: '#1B1815',
+		hairSheen: '#4A4138',
 		hairStyle: 'bun',
 		hasApron: true,
 		carryingCloth: true,
 	},
 	{
-		coat: '#736A5C',
-		coatShade: '#544C41',
-		trousers: '#1F1E1C',
-		trousersBack: '#131211',
+		coat: '#786E5F',
+		coatLight: '#978C7A',
+		coatShade: '#4F473C',
+		trousers: '#23211E',
+		trousersLight: '#3E3A34',
+		trousersBack: '#141311',
 		skin: '#D6B398',
-		hair: '#2B2019',
+		skinLight: '#ECD0B9',
+		skinShade: '#A27E65',
+		hair: '#2E221A',
+		hairSheen: '#634C3B',
 		hairStyle: 'tousled',
 		hasApron: false,
 		carryingCloth: false,
@@ -255,14 +385,16 @@ const WARDROBES: readonly Wardrobe[] = [
 ];
 
 /**
- * Miniature articulated gallery preparators that emerge from beneath 3D-lifted
- * photographs to physically scrub every single wax stroke, blot wet water puddles,
- * and straighten knocked typography right beneath their moving hands.
+ * Miniature articulated Preiser-scale gallery preparators grounded in real vertical
+ * gallery-wall gravity. They walk strictly along live DOM ledges (mounted photograph
+ * frames, editorial hairline rules, sticky header lip) and the viewport floor, hop
+ * cleanly over dropped floor crayons, drop between ledges with anticipation crouches,
+ * landing squash, and height-detached shadows, and carry a gravity-driven 3-node
+ * Verlet linen blotting cloth.
  *
- * ZERO magic canvas wipes: every single erased mark is physically traced by a
- * helper's hand. Hasty Wave 1 helpers even occasionally leave 1–2 tiny smears of
- * stubborn wax residue behind, prompting a comedic Wave 2 detail-inspector to
- * peek back out a beat later and polish them completely spotless!
+ * Out-of-reach mid-wall vertical transitions route cleanly through `planVerticalTransit()`
+ * so Phase 3 (Verlet Rappelling Down) and Phase 4 (Propping & Climbing a Ladder Up)
+ * drop directly into the architecture without disturbing ledge locomotion or cleanup.
  */
 export class GalleryCaretakers {
 	private readonly canvas: HTMLCanvasElement;
@@ -271,6 +403,9 @@ export class GalleryCaretakers {
 	private readonly typeEngine: KnockableTypeEngine;
 	private readonly waterEngine?: WaterSpillEngine;
 	private readonly pigmentMelt?: PigmentMeltEngine;
+	private readonly floorPhysics?: CrayonFloorPhysics;
+	private readonly worldGravity: WorldGravityGeometry;
+	private readonly ownsWorldGravity: boolean;
 	private readonly callbacks?: CaretakerCallbacks;
 
 	private reducedMotion: boolean;
@@ -298,8 +433,19 @@ export class GalleryCaretakers {
 		this.typeEngine = options.typeEngine;
 		this.waterEngine = options.waterEngine;
 		this.pigmentMelt = options.pigmentMelt;
+		this.floorPhysics = options.floorPhysics;
 		this.reducedMotion = options.reducedMotion;
 		this.callbacks = options.callbacks;
+
+		if (options.worldGravity) {
+			this.worldGravity = options.worldGravity;
+			this.ownsWorldGravity = false;
+		} else {
+			this.worldGravity = new WorldGravityGeometry({
+				getFloorYClient: this.floorPhysics ? () => this.floorPhysics!.getFloorY() : undefined,
+			});
+			this.ownsWorldGravity = true;
+		}
 
 		this.portals = Array.from(document.querySelectorAll<HTMLElement>(PRINT_SELECTORS))
 			.map((el) => {
@@ -337,6 +483,11 @@ export class GalleryCaretakers {
 
 	public hasPendingResidues(): boolean {
 		return this.pendingResidues.length > 0;
+	}
+
+	/** Expose WorldGravityGeometry for Phase 3/4 rigging & inspection */
+	public getWorldGravity(): WorldGravityGeometry {
+		return this.worldGravity;
 	}
 
 	/**
@@ -380,6 +531,9 @@ export class GalleryCaretakers {
 			this.residueTimer = null;
 		}
 
+		// Lazily refresh live DOM ledges & rigging anchors right as cleanup begins (0% idle CPU)
+		this.worldGravity.refresh();
+
 		this.isAutonomousRun = autonomous;
 		if (!autonomous) {
 			this.currentWave = 1;
@@ -388,8 +542,6 @@ export class GalleryCaretakers {
 			this.currentWave = 1;
 		}
 
-		// Build intact jobs: couple every melted drip with its parent stroke and plan
-		// ONE crisp final dried teardrop bead at the bottom of a hero run for Wave 2 comedic payoff!
 		const rawJobs: HelperJob[] = [];
 
 		const totalPigmentJobs = paths.length + dripPaths.length;
@@ -429,13 +581,11 @@ export class GalleryCaretakers {
 			});
 		}
 
-		// Cluster nearby parallel drip runs into coherent bottom-to-top catching passes!
 		const clusteredDripJobs = this.buildClusteredDripJobs(dripPaths, dripResidueIds);
 		for (const dj of clusteredDripJobs) {
 			rawJobs.push(dj);
 		}
 
-		// Add any leftover residue spots already on the page
 		if (hasResidues) {
 			for (const r of this.pendingResidues) {
 				rawJobs.push({ kind: 'scrub_residue', dx: r.dx, y: r.y, pigment: r.pigment, holdTime: 0 });
@@ -499,8 +649,6 @@ export class GalleryCaretakers {
 		if (halfW < 26 && halfH < 22) {
 			return [{ x: px, y: py }];
 		}
-		// Compact 3-point sweep that covers both sides AND finishes directly on the exact wettest peak pixel
-		// (guarantees zero corner patches are ever left behind at viewport edges!)
 		const dx = Math.max(28, Math.min(78, halfW * 0.92));
 		const dy = Math.max(22, Math.min(48, halfH * 0.85));
 		return [
@@ -510,13 +658,9 @@ export class GalleryCaretakers {
 		];
 	}
 
-	/**
-	 * Wave 2 comedic follow-up: after Wave 1 trots proudly back under the photo,
-	 * a single detail-oriented inspector peeks back out, spots the final dried teardrop bead,
-	 * scrubs it clean with two firm circles, pauses a beat to admire the spotless wall, and slips away!
-	 */
 	private startResidueInspectorWave(): void {
 		if (this.active || this.reducedMotion) return;
+		this.worldGravity.refresh();
 
 		const spots = this.pendingResidues.splice(0, this.pendingResidues.length);
 		const jobs: HelperJob[] = spots.map((s) => ({
@@ -527,7 +671,6 @@ export class GalleryCaretakers {
 			holdTime: 0,
 		}));
 
-		// Also pick up any wet spots or newly settled drips that appeared during the pause
 		const wetSpots = this.waterEngine?.getWetSpots() ?? [];
 		for (const spot of wetSpots) {
 			const sw = spot.sweepHalfW ?? 28;
@@ -557,14 +700,11 @@ export class GalleryCaretakers {
 		if (jobs.length === 0) return;
 
 		this.currentWave = 2;
-		// Always send a single detail-oriented inspector when just polishing the final teardrop bead!
 		const inspectorCount = jobs.length >= 6 ? 2 : 1;
 		this.dispatchWave(jobs, inspectorCount, true);
 	}
 
 	private dispatchWave(rawJobs: HelperJob[], desiredCount: number, forceClothWardrobe: boolean): void {
-		// Group every parent stroke together with ALL of its child drips into indivisible WorkUnits
-		// so a helper ALWAYS catches and scrubs a stroke's drips bottom-to-top BEFORE erasing the stroke!
 		const strokeJobs = rawJobs.filter(
 			(j): j is Extract<HelperJob, { kind: 'erase_stroke' }> => j.kind === 'erase_stroke' && !j.isDrip
 		);
@@ -579,19 +719,16 @@ export class GalleryCaretakers {
 		for (const sj of strokeJobs) {
 			const children = dripJobs.filter((dj) => dj.sourceStrokeId === sj.strokeId && !coupledDripSet.has(dj));
 			for (const c of children) coupledDripSet.add(c);
-			// Catch lowest/longest drip head FIRST (bottom-to-top), then immediately wipe the parent stroke!
 			children.sort((a, b) => this.getJobAnchor(b).y - this.getJobAnchor(a).y);
 			pigmentUnits.push([...children, sj]);
 		}
 
-		// Any unaffiliated drips (e.g. smudges or wet-tip drips) get caught first too
 		for (const dj of dripJobs) {
 			if (!coupledDripSet.has(dj)) {
 				pigmentUnits.push([dj]);
 			}
 		}
 
-		// Sort pigment units spatially by horizontal/vertical position so teammates divide the canvas naturally
 		pigmentUnits.sort((a, b) => this.getJobAnchor(a[0]).x - this.getJobAnchor(b[0]).x);
 		const sortedOther = [...otherJobs].sort((a, b) => this.getJobAnchor(a).x - this.getJobAnchor(b).x);
 
@@ -599,7 +736,6 @@ export class GalleryCaretakers {
 		const agentCount = Math.max(1, Math.min(desiredCount, unitCount));
 		const buckets: HelperJob[][] = Array.from({ length: agentCount }, () => []);
 
-		// Distribute coupled pigment units across helpers (contiguous spatial bands so helpers don't collide)
 		for (let i = 0; i < pigmentUnits.length; i++) {
 			const bIdx = Math.min(agentCount - 1, Math.floor((i * agentCount) / Math.max(1, pigmentUnits.length)));
 			buckets[bIdx].push(...pigmentUnits[i]);
@@ -618,6 +754,7 @@ export class GalleryCaretakers {
 
 		const mobile = window.innerWidth <= 768;
 		const docW = document.documentElement.clientWidth || window.innerWidth;
+		const floorLedge = this.worldGravity.getFloorLedge();
 		const pageIsWetOrDripping =
 			Boolean(this.waterEngine?.hasWater()) ||
 			dripJobs.length > 0 ||
@@ -631,12 +768,12 @@ export class GalleryCaretakers {
 			const centroidX = anchors.reduce((s, pt) => s + pt.x, 0) / anchors.length;
 			const centroidY = anchors.reduce((s, pt) => s + pt.y, 0) / anchors.length;
 
-			// Never peel a photograph that currently holds active wax strokes or melted drips!
 			const portal = this.findNearestCleanPortal(centroidX, centroidY);
 			const scale = mobile ? 0.88 : 1.0 + (i % 2) * 0.06;
 
 			let homeX: number;
 			let homeY: number;
+			let homeLedge: WorldLedge;
 			let marginSide: -1 | 1 = centroidX < docW * 0.5 ? -1 : 1;
 
 			if (portal) {
@@ -649,21 +786,34 @@ export class GalleryCaretakers {
 				portal.activeCount++;
 				portal.liftTarget = 1;
 				portal.tiltSide = cornerBias >= 0.5 ? 1 : -1;
+				homeLedge =
+					this.worldGravity.findNearestLedgeAt(homeX, homeY, 18) ?? {
+						id: `portal_lip_${i}`,
+						kind: 'photo_bottom',
+						y: homeY,
+						left: Math.max(8, docLeft),
+						right: Math.min(docW - 8, docLeft + rect.width),
+						material: 'photo_frame',
+					};
 			} else {
-				// Emerge cleanly from the nearest alabaster page margin (spread vertically if multiple helpers!)
+				// Emerge grounded on the nearest walkable ledge (or the live viewport floor!) at the page edge
 				marginSide = centroidX < docW * 0.5 ? -1 : 1;
-				homeX = marginSide === -1 ? -22 : docW + 22;
-				homeY = Math.max(135, Math.min(window.scrollY + window.innerHeight - 90, centroidY + (i - 1) * 42));
+				const edgeX = marginSide === -1 ? 18 : docW - 18;
+				const clampedY = Math.max(
+					window.scrollY + 84,
+					Math.min(floorLedge.y, centroidY + (i - 1) * 32)
+				);
+				const nearLedge = this.worldGravity.findNearestLedgeAt(edgeX, clampedY, 96);
+				homeLedge = nearLedge ?? floorLedge;
+				homeX = marginSide === -1 ? Math.max(-18, homeLedge.left - 18) : Math.min(docW + 18, homeLedge.right + 18);
+				homeY = homeLedge.y;
 			}
 
-			// Preserve coupled drip-first -> parent-stroke ordering, then nearest wet puddles & type!
 			const orderedJobs = this.orderJobsCoupled(jobs, homeX, homeY);
 			const totalDist = this.measureJobsDistance(orderedJobs, homeX, homeY);
 
-			// Charming, readable physical pace (~260-360 px/s trotting, ~185-240 px/s scrubbing)
-			// so the viewer can actually read their little legs pumping and arms scrubbing!
-			const walkSpeed = Math.max(265, Math.min(360, totalDist / 3.8));
-			const scrubSpeed = Math.max(185, Math.min(240, totalDist / 4.8));
+			const walkSpeed = Math.max(255, Math.min(350, totalDist / 3.7));
+			const scrubSpeed = Math.max(185, Math.min(240, totalDist / 4.7));
 
 			const baseWardrobe = forceClothWardrobe
 				? WARDROBES[1]
@@ -677,6 +827,9 @@ export class GalleryCaretakers {
 			const wantsDoubleTake = this.currentWave === 1 && pageIsWetOrDripping;
 			const wantsAdmire = this.currentWave === 2 && forceClothWardrobe;
 
+			const initStride = Math.random() * Math.PI * 2;
+			const startY = homeY - (portal ? 4 : 0);
+
 			this.agents.push({
 				id: this.nextAgentId++,
 				wardrobe,
@@ -684,8 +837,11 @@ export class GalleryCaretakers {
 				marginSide,
 				homeX,
 				homeY,
+				homeLedgeId: homeLedge.id,
 				x: homeX,
-				y: homeY - (portal ? 6 : 0),
+				y: startY,
+				vx: 0,
+				vy: 0,
 				facing: centroidX >= homeX ? 1 : -1,
 				scale,
 				phase: 'peeking',
@@ -693,7 +849,8 @@ export class GalleryCaretakers {
 				wantsDoubleTake,
 				doubleTakeDuration: i === 0 ? 0.3 : 0.24 + (i % 2) * 0.04,
 				wantsAdmire,
-				stridePhase: Math.random() * Math.PI * 2,
+				stridePhase: initStride,
+				lastFootstepStep: Math.floor(initStride / Math.PI),
 				scrubPhase: 0,
 				shoveTimer: 0,
 				wringTimer: 0,
@@ -715,6 +872,39 @@ export class GalleryCaretakers {
 				wetFootprintsRemaining: 0,
 				lastWalkMopX: null,
 				lastWalkMopY: null,
+
+				locoState: 'grounded',
+				currentLedgeId: homeLedge.id,
+				currentLedgeY: homeLedge.y,
+				currentLedgeMaterial: homeLedge.material,
+				landingSquash: 0,
+				crouchTimer: 0,
+				crouchDuration: 0.068,
+				pendingJumpVx: 0,
+				pendingJumpVy: 0,
+				pendingJumpIgnoreLedgeId: null,
+				pendingJumpTargetLedgeId: null,
+				ignoreLedgeId: null,
+				ignoreLedgeTimer: 0,
+				airTargetLedgeId: null,
+				airGoalY: homeLedge.y,
+				floorHopCooldown: 0,
+				heightOffSurface: 0,
+				reachOffsetY: -16,
+				hasActiveReachTarget: false,
+				reachTargetX: homeX,
+				reachTargetY: homeY - 16,
+				transitPlan: null,
+				waypointTimer: 0,
+				lastWaypointKey: '',
+				ridingCrayonId: null,
+
+				clothTail: [
+					{ x: homeX, y: startY - 14, px: homeX, py: startY - 14 },
+					{ x: homeX, y: startY - 11, px: homeX, py: startY - 11 },
+					{ x: homeX, y: startY - 8, px: homeX, py: startY - 8 },
+				],
+				clothTailInit: false,
 			});
 		}
 
@@ -747,6 +937,8 @@ export class GalleryCaretakers {
 				a.isScrubbing = false;
 				a.isMopping = false;
 				a.wringTimer = 0;
+				a.hasActiveReachTarget = false;
+				a.transitPlan = null;
 				a.jobs = [];
 			}
 		}
@@ -780,6 +972,9 @@ export class GalleryCaretakers {
 			this.residueTimer = null;
 		}
 		window.removeEventListener('resize', this.handleResize);
+		if (this.ownsWorldGravity) {
+			this.worldGravity.destroy();
+		}
 		this.resetAllPortalsImmediate();
 		this.stopLoop();
 		this.agents = [];
@@ -788,12 +983,6 @@ export class GalleryCaretakers {
 		this.active = false;
 	}
 
-	/**
-	 * Cluster parallel drip runs (within ~24px horizontally & overlapping/adjacent vertically)
-	 * into a single coherent wide-towel sweeping pass. Every pixel of every clustered drip
-	 * stays 100% physically scrubbed under the helper's moving towel, and each drip's record
-	 * is removed only as the helper physically passes it!
-	 */
 	private buildClusteredDripJobs(
 		dripPaths: CleanableDripPath[],
 		dripResidueIds: ReadonlySet<number>
@@ -825,7 +1014,6 @@ export class GalleryCaretakers {
 			};
 		});
 
-		// Sort left-to-right by horizontal center for stable spatial corridors
 		metas.sort((a, b) => a.meanDx - b.meanDx);
 
 		interface DripCluster {
@@ -874,7 +1062,6 @@ export class GalleryCaretakers {
 				const d = c.members[0].drip;
 				const rawPts = d.points.map((pt) => ({ ...pt }));
 				const bottomPt = rawPts[rawPts.length - 1];
-				// Scrub drips BOTTOM-TO-TOP: catch the heavy pooled bottom bead first and wipe upward into the stroke!
 				rawPts.reverse();
 				jobs.push({
 					kind: 'erase_stroke',
@@ -897,8 +1084,6 @@ export class GalleryCaretakers {
 				continue;
 			}
 
-			// Build unified BOTTOM-TO-TOP sweeping corridor covering every clustered drip
-			// (catching the lowest drip beads first and wiping smoothly upward into the parent stroke!)
 			const corridorPts: Array<{ dx: number; y: number }> = [];
 			const totalSpanY = Math.max(12, c.maxY - c.minY);
 			const steps = Math.max(2, Math.ceil(totalSpanY / 14));
@@ -928,7 +1113,6 @@ export class GalleryCaretakers {
 				return bestDx;
 			};
 
-			// Sweep bottom (maxY) -> top (minY)
 			for (let s = 0; s <= steps; s++) {
 				const y = c.maxY - (totalSpanY * s) / steps;
 				let loDx = Infinity;
@@ -989,7 +1173,6 @@ export class GalleryCaretakers {
 		return jobs;
 	}
 
-	/** Vivid, readable pigment absorption on the helper's linen cloth as they scrub color */
 	private absorbClothPigment(a: CaretakerAgent, pigmentHex: string, strength: number): void {
 		const rgb = parseHexRgb(pigmentHex);
 		const amt = Math.max(0.05, Math.min(0.62, strength * 1.45));
@@ -1008,12 +1191,10 @@ export class GalleryCaretakers {
 		a.stainAlpha = Math.min(0.95, a.stainAlpha + amt * 0.65);
 	}
 
-	/** Drop 2-3 delicate, readable damp tinted footprints when stepping through a wet pool */
 	private maybeDropDampFootprint(a: CaretakerAgent, dx: number, dy: number, step: number): void {
-		if (!this.waterEngine || step <= 0.1) return;
+		if (!this.waterEngine || step <= 0.1 || a.locoState === 'airborne') return;
 		const wet = this.waterEngine.sampleWetness(a.x, a.y);
 		if (wet > 0.22) {
-			// Entering/walking in a wet pool charges up to 3 damp shoeprints
 			if (a.wetFootprintsRemaining < 2) {
 				a.wetFootprintsRemaining = 3;
 			}
@@ -1056,7 +1237,6 @@ export class GalleryCaretakers {
 		});
 	}
 
-	/** Physically blot away any damp footprints caught beneath a helper's moving cloth */
 	private blotFootprintsNear(pageX: number, pageY: number, radiusPx: number): void {
 		for (let i = this.footprints.length - 1; i >= 0; i--) {
 			const fp = this.footprints[i];
@@ -1066,7 +1246,6 @@ export class GalleryCaretakers {
 		}
 	}
 
-	/** Spawn 3-4 tiny transient overlay flecks when a helper gives their cloth a brisk wring/shake */
 	private spawnClothWringFlecks(a: CaretakerAgent): void {
 		const handX = a.x + a.facing * 9 * a.scale;
 		const handY = a.y - 16 * a.scale;
@@ -1106,11 +1285,6 @@ export class GalleryCaretakers {
 		return { x: job.x, y: job.y };
 	}
 
-	/**
-	 * Order a helper's jobs preserving strict drip-before-stroke coupling (ZERO orphaned floating drips!),
-	 * catching lowest active/longest drip heads first, wiping parent strokes right after their drips,
-	 * then blotting remaining wet patches & straightening knocked typography in nearest-neighbor order.
-	 */
 	private orderJobsCoupled(jobs: HelperJob[], startX: number, startY: number): HelperJob[] {
 		const pigmentJobs = jobs.filter((j) => j.kind === 'erase_stroke');
 		const residueJobs = jobs.filter((j) => j.kind === 'scrub_residue');
@@ -1121,8 +1295,6 @@ export class GalleryCaretakers {
 		let cx = startX;
 		let cy = startY;
 
-		// Preserve coupled order of pigmentJobs (drips are already placed right before their parent stroke!)
-		// Only orient each horizontal parent stroke to start from the end closest to where the helper finished its drips.
 		for (const pj of pigmentJobs) {
 			if (pj.kind === 'erase_stroke' && !pj.isDrip && pj.points.length > 1) {
 				const first = this.resolveStrokePt(pj.points[0]);
@@ -1194,11 +1366,6 @@ export class GalleryCaretakers {
 		return total + Math.hypot(homeX - cx, homeY - cy) * 0.5;
 	}
 
-	/**
-	 * Choose the nearest photograph portal that does NOT currently hold active wax strokes,
-	 * melted drips, or pending residue marks (prevents print peel parallax slip under painted marks!).
-	 * If all nearby prints carry marks, returns null so helpers emerge cleanly from alabaster margins.
-	 */
 	private findNearestCleanPortal(docX: number, docY: number): PrintPortal | null {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
@@ -1214,7 +1381,6 @@ export class GalleryCaretakers {
 			const right = r.right + sx;
 			const bottom = r.bottom + sy;
 
-			// NEVER peel a print that currently has wax strokes, melted drips, or pending residue sitting on it!
 			if (this.waxEngine.hasMarksInRect(left, top, right, bottom, 16)) continue;
 			if (this.pigmentMelt?.hasDripsInRect(left, top, right, bottom, 16)) continue;
 			let hasResidueOnPrint = false;
@@ -1239,6 +1405,7 @@ export class GalleryCaretakers {
 	}
 
 	private handleResize = (): void => {
+		this.worldGravity.invalidate();
 		if (!this.active) return;
 		this.configureCanvas();
 	};
@@ -1281,7 +1448,6 @@ export class GalleryCaretakers {
 		this.stepPortals(dt);
 		const anyAgentAlive = this.stepAgents(dt);
 
-		// Softly evaporate transient damp tinted shoeprints over ~1.4s (strictly on overlay canvas)
 		for (let i = this.footprints.length - 1; i >= 0; i--) {
 			this.footprints[i].life -= dt;
 			if (this.footprints[i].life <= 0) {
@@ -1289,7 +1455,6 @@ export class GalleryCaretakers {
 			}
 		}
 
-		// Step tiny transient cloth-wring flecks (strictly on overlay canvas, zero tile dirt)
 		for (let i = this.wringFlecks.length - 1; i >= 0; i--) {
 			const fl = this.wringFlecks[i];
 			fl.life -= dt;
@@ -1297,7 +1462,7 @@ export class GalleryCaretakers {
 				this.wringFlecks.splice(i, 1);
 				continue;
 			}
-			fl.vy += 260 * dt;
+			fl.vy += 420 * dt;
 			fl.x += fl.vx * dt;
 			fl.y += fl.vy * dt;
 		}
@@ -1316,8 +1481,6 @@ export class GalleryCaretakers {
 			this.pigmentMelt?.syncMarkedPrintElements();
 			this.callbacks?.onComplete?.();
 
-			// Comedic Wave 2: if Wave 1 left the final dried teardrop bead (or any missed wet spot),
-			// pause 1.15s in quiet museum silence... then send out a single detail-oriented inspector!
 			const moreWater = (this.waterEngine?.getWetSpots().length ?? 0) > 0;
 			const moreStrokes = this.waxEngine.getStrokePaths().length > 0;
 			const moreDrips = (this.pigmentMelt?.getUncleanedCount() ?? 0) > 0;
@@ -1334,7 +1497,6 @@ export class GalleryCaretakers {
 					}
 				}, 1150);
 			} else if ((moreStrokes || moreDrips || moreWater) && this.followupWaveCount < 2) {
-				// Clean follow-up pass if any wet patch or new mark remains after Wave 2
 				this.followupWaveCount++;
 				this.residueTimer = window.setTimeout(() => {
 					this.residueTimer = null;
@@ -1343,12 +1505,10 @@ export class GalleryCaretakers {
 					}
 				}, 1150);
 			} else {
-				// 100% physically scrubbed clean: prune empty wax tiles & put melt engine cleanly to 0% CPU sleep
 				this.followupWaveCount = 0;
 				this.waxEngine.pruneEmptyTiles();
 				this.pigmentMelt?.sleepIfClean();
 			}
-			// Always prune empty wax tiles whenever no strokes, drips, or residues remain
 			if (!moreStrokes && !moreDrips && this.pendingResidues.length === 0) {
 				this.waxEngine.pruneEmptyTiles();
 			}
@@ -1407,12 +1567,1025 @@ export class GalleryCaretakers {
 		}
 	}
 
+	/* ==========================================================================
+	 * ALL-WORLD GRAVITY LOCOMOTION & PHASE 3/4 VERTICAL-TRANSIT ADAPTER
+	 * ========================================================================== */
+
+	/**
+	 * Fire a whisper-quiet material-aware micro footstep whenever stridePhase crosses a foot plant.
+	 */
+	private advanceStrideAndFootsteps(a: CaretakerAgent, deltaPhase: number): void {
+		a.stridePhase += deltaPhase;
+		if (a.locoState === 'grounded' || a.locoState === 'ledge_working') {
+			const stepNum = Math.floor(a.stridePhase / Math.PI);
+			if (stepNum !== a.lastFootstepStep) {
+				a.lastFootstepStep = stepNum;
+				this.callbacks?.onFootstep?.(a.currentLedgeMaterial);
+			}
+		}
+	}
+
+	/**
+	 * Keep a grounded agent locked tightly onto their live WorldLedge (or top of a resting
+	 * floor crayon when scrubbing a mark directly above it).
+	 */
+	private syncGroundedLedge(a: CaretakerAgent): WorldLedge | null {
+		if (a.ridingCrayonId && this.floorPhysics) {
+			const obs = this.floorPhysics.getFloorObstacles().find((o) => o.id === a.ridingCrayonId);
+			if (obs && !obs.isMoving) {
+				const sx = window.scrollX;
+				const sy = window.scrollY;
+				const ox = obs.x + sx;
+				const oy = obs.y + sy;
+				const topY = oy - obs.halfH + 2;
+				const left = ox - obs.halfW + 4;
+				const right = ox + obs.halfW - 4;
+				if (right > left + 6 && a.x >= left - 6 && a.x <= right + 6) {
+					a.y = topY;
+					a.currentLedgeY = topY;
+					a.currentLedgeMaterial = 'floor';
+					a.heightOffSurface = 0;
+					return {
+						id: `crayon_obs_${obs.id}`,
+						kind: 'viewport_floor',
+						y: topY,
+						left,
+						right,
+						material: 'floor',
+					};
+				}
+			}
+			// Crayon moved away or agent stepped off its edge -> drop cleanly onto floor!
+			a.ridingCrayonId = null;
+			this.enterAirborne(a, a.facing * 65, -45, null, 'viewport_floor');
+			return null;
+		}
+
+		let ledge = this.worldGravity.getLedgeById(a.currentLedgeId);
+		if (!ledge) {
+			ledge = this.worldGravity.findNearestLedgeAt(a.x, a.y, 18);
+			if (ledge) {
+				a.currentLedgeId = ledge.id;
+			}
+		}
+		if (ledge) {
+			a.y = ledge.y;
+			a.currentLedgeY = ledge.y;
+			a.currentLedgeMaterial = ledge.material;
+			a.heightOffSurface = 0;
+		}
+		return ledge;
+	}
+
+	/**
+	 * Compute ballistic launch velocities to jump/drop cleanly from `(a.x, a.y)` onto `(landX, landY)`,
+	 * optionally preceded by a crisp 3-4 frame anticipation crouch.
+	 */
+	private initiateBallisticJump(
+		a: CaretakerAgent,
+		landX: number,
+		landY: number,
+		targetLedgeId: string | null,
+		ignoreLedgeId: string | null,
+		crouchSec: number,
+		minArcClearance: number
+	): void {
+		const dy = landY - a.y;
+		let arcUp: number;
+		if (dy > 10) {
+			// Dropping downward off a ledge: subtle forward hop-off when clearing a gap, gentle step-off straight down
+			const horizDist = Math.abs(landX - a.x);
+			arcUp = horizDist > 34 ? Math.max(minArcClearance, 16) : Math.max(minArcClearance, 5);
+		} else {
+			// Level gap leap or upward step-up: clear the target ledge cleanly
+			arcUp = Math.max(minArcClearance, -dy + 15);
+		}
+
+		const vy = -Math.sqrt(2 * GRAVITY * Math.max(3, arcUp));
+		const disc = vy * vy + 2 * GRAVITY * dy;
+		const flightTime = (-vy + Math.sqrt(Math.max(1, disc))) / GRAVITY;
+		const vx = Math.max(-360, Math.min(360, (landX - a.x) / Math.max(0.14, flightTime)));
+
+		if (Math.abs(landX - a.x) > 4) {
+			a.facing = landX >= a.x ? 1 : -1;
+		}
+
+		a.transitPlan = null;
+		a.hasActiveReachTarget = false;
+		a.isScrubbing = false;
+		a.isMopping = false;
+		a.isWalking = false;
+		a.airGoalY = landY;
+
+		if (crouchSec > 0.005) {
+			a.locoState = 'crouch_jump';
+			a.crouchDuration = crouchSec;
+			a.crouchTimer = crouchSec;
+			a.pendingJumpVx = vx;
+			a.pendingJumpVy = vy;
+			a.pendingJumpIgnoreLedgeId = ignoreLedgeId;
+			a.pendingJumpTargetLedgeId = targetLedgeId;
+		} else {
+			this.enterAirborne(a, vx, vy, ignoreLedgeId, targetLedgeId);
+		}
+	}
+
+	private enterAirborne(
+		a: CaretakerAgent,
+		vx: number,
+		vy: number,
+		ignoreLedgeId: string | null,
+		targetLedgeId: string | null
+	): void {
+		a.locoState = 'airborne';
+		a.vx = vx;
+		a.vy = vy;
+		a.ignoreLedgeId = ignoreLedgeId;
+		a.ignoreLedgeTimer = ignoreLedgeId ? 0.14 : 0;
+		a.airTargetLedgeId = targetLedgeId;
+		a.currentLedgeId = null;
+		a.ridingCrayonId = null;
+		a.isWalking = false;
+		a.isScrubbing = false;
+		a.isMopping = false;
+		a.hasActiveReachTarget = false;
+	}
+
+	/**
+	 * Step active anticipation crouch or true ballistic vertical gravity (`vy += GRAVITY * dt`).
+	 * Returns `true` if the agent is currently in crouch_jump or airborne (owning this frame's motion).
+	 */
+	private stepBallisticState(a: CaretakerAgent, dt: number): boolean {
+		if (a.locoState === 'crouch_jump') {
+			this.syncGroundedLedge(a);
+			a.crouchTimer -= dt;
+			if (a.crouchTimer <= 0) {
+				this.enterAirborne(
+					a,
+					a.pendingJumpVx,
+					a.pendingJumpVy,
+					a.pendingJumpIgnoreLedgeId,
+					a.pendingJumpTargetLedgeId
+				);
+			}
+			return true;
+		}
+
+		if (a.locoState !== 'airborne') return false;
+
+		const docW = Math.max(320, document.documentElement.clientWidth || window.innerWidth);
+		const prevY = a.y;
+
+		if (a.ignoreLedgeTimer > 0) {
+			a.ignoreLedgeTimer = Math.max(0, a.ignoreLedgeTimer - dt);
+			if (a.ignoreLedgeTimer <= 0) {
+				a.ignoreLedgeId = null;
+			}
+		}
+
+		a.vy += GRAVITY * dt;
+		a.x = Math.max(10, Math.min(docW - 10, a.x + a.vx * dt));
+		a.y += a.vy * dt;
+
+		// Check landing onto any solid horizontal ledge (or target resting floor crayon) while descending
+		if (a.vy >= 0) {
+			let landed: WorldLedge | null = null;
+			let landedCrayonId: string | null = null;
+
+			// If intentionally hopping up onto a resting floor crayon to scrub a mark right above it, catch its top surface!
+			if (a.airTargetLedgeId && a.airTargetLedgeId.startsWith('crayon_obs_') && this.floorPhysics) {
+				const targetObsId = a.airTargetLedgeId.slice('crayon_obs_'.length);
+				const obs = this.floorPhysics.getFloorObstacles().find((o) => o.id === targetObsId);
+				if (obs && !obs.isMoving) {
+					const ox = obs.x + window.scrollX;
+					const oy = obs.y + window.scrollY;
+					const topY = oy - obs.halfH + 2;
+					const left = ox - obs.halfW + 4;
+					const right = ox + obs.halfW - 4;
+					if (a.x >= left - 8 && a.x <= right + 8 && prevY <= topY + 8 && a.y >= topY - 1) {
+						landedCrayonId = obs.id;
+						landed = {
+							id: a.airTargetLedgeId,
+							kind: 'viewport_floor',
+							y: topY,
+							left,
+							right,
+							material: 'floor',
+						};
+					}
+				}
+			}
+
+			if (!landed) {
+				const ledges = this.worldGravity.getLedges();
+				for (const ledge of ledges) {
+					if (a.ignoreLedgeId && ledge.id === a.ignoreLedgeId) continue;
+					if (a.x < ledge.left - 5 || a.x > ledge.right + 5) continue;
+					if (prevY <= ledge.y + 7 && a.y >= ledge.y - 1) {
+						landed = ledge;
+						break;
+					}
+				}
+			}
+
+			// Safety floor catch: never fall infinitely past the viewport floor unless descending to a lower off-screen goal
+			const floorLedge = this.worldGravity.getFloorLedge();
+			if (!landed && a.y >= floorLedge.y && a.airGoalY <= floorLedge.y + 24) {
+				landed = floorLedge;
+			}
+
+			// Document bottom safety floor catch (when scrolled up and cleaning marks lower down the page)
+			const docBottomY = Math.max(floorLedge.y, document.documentElement.scrollHeight - 14);
+			if (!landed && a.y >= docBottomY) {
+				landed = {
+					id: 'doc_bottom_safety',
+					kind: 'viewport_floor',
+					y: docBottomY,
+					left: 8,
+					right: docW - 8,
+					material: 'floor',
+				};
+			}
+
+			if (landed) {
+				const impactSpeed = a.vy;
+				a.y = landed.y;
+				a.x = Math.max(landed.left + 4, Math.min(landed.right - 4, a.x));
+				a.vx = 0;
+				a.vy = 0;
+				a.locoState = 'grounded';
+				a.currentLedgeId = landed.id;
+				a.currentLedgeY = landed.y;
+				a.currentLedgeMaterial = landed.material;
+				a.ridingCrayonId = landedCrayonId;
+				a.ignoreLedgeId = null;
+				a.ignoreLedgeTimer = 0;
+				a.airTargetLedgeId = null;
+				a.heightOffSurface = 0;
+				// Crisp 3-4 frame cushioned knee-bend landing squash proportional to impact velocity!
+				a.landingSquash = Math.min(1, Math.max(0.28, (impactSpeed - 110) / 520));
+				if (impactSpeed > 155) {
+					this.callbacks?.onLandingThud?.(impactSpeed);
+				}
+				return true;
+			}
+		}
+
+		// Update live height above the nearest surface directly beneath feet for detached 3D cast shadow
+		const surfaceBelow = this.worldGravity.findLedgeBelow(a.x, a.y - 2, 360);
+		a.heightOffSurface = surfaceBelow ? Math.max(0, surfaceBelow.y - a.y) : 160;
+		return true;
+	}
+
+	/**
+	 * Floor obstacle awareness: when a grounded caretaker walks along the viewport floor,
+	 * detect resting dropped crayons to cleanly vault over them, or rolling/falling crayons
+	 * to perform a nimble reflex evade hop!
+	 */
+	private maybeHopOverFloorCrayon(
+		a: CaretakerAgent,
+		desiredX: number,
+		floorYDoc: number
+	): boolean {
+		if (!this.floorPhysics || a.currentLedgeId !== 'viewport_floor') return false;
+		const obstacles = this.floorPhysics.getFloorObstacles();
+		if (obstacles.length === 0) return false;
+
+		const sx = window.scrollX;
+		const sy = window.scrollY;
+		const dir = desiredX >= a.x ? 1 : -1;
+		const moveDist = Math.abs(desiredX - a.x);
+
+		// 1. Reflex evade hop for rolling or falling crayons sliding toward the caretaker!
+		for (const obs of obstacles) {
+			if (!obs.isMoving) continue;
+			const ox = obs.x + sx;
+			const oy = obs.y + sy;
+			const obsBottom = oy + obs.halfH;
+			if (obsBottom < floorYDoc - 68) continue;
+
+			const dx = ox - a.x;
+			const headingToward = obs.vx * dx < -12 || Math.abs(dx) < obs.halfW + 16;
+			if (headingToward && Math.abs(dx) < obs.halfW + 76) {
+				const evadeDir = Math.abs(obs.vx) > 30 ? (obs.vx > 0 ? -1 : 1) : dx >= 0 ? -1 : 1;
+				const clearH = Math.min(64, Math.max(32, floorYDoc - (oy - obs.halfH) + 18));
+				const vy = -Math.sqrt(2 * GRAVITY * clearH);
+				const vx = evadeDir * Math.max(175, Math.min(280, Math.abs(obs.vx) * 0.45 + 165));
+				a.facing = evadeDir;
+				a.floorHopCooldown = 0.28;
+				a.airGoalY = floorYDoc;
+				this.enterAirborne(a, vx, vy, 'viewport_floor', 'viewport_floor');
+				return true;
+			}
+		}
+
+		// 2. Clean athletic vault over resting floor crayons (or nimble hop up onto one if target sits right above it!)
+		if (a.floorHopCooldown > 0 || moveDist < 8) return false;
+
+		let nearestBlocking: { obs: FloorObstacle; ox: number; oy: number; distAhead: number } | null = null;
+		for (const obs of obstacles) {
+			const ox = obs.x + sx;
+			const oy = obs.y + sy;
+			const obsBottom = oy + obs.halfH;
+			if (obsBottom < floorYDoc - 34) continue;
+
+			const obsLeft = ox - obs.halfW;
+			const obsRight = ox + obs.halfW;
+			const distAhead = dir > 0 ? obsLeft - a.x : a.x - obsRight;
+
+			// Trigger jump just before reaching the crayon's leading edge (or if currently overlapping)
+			const wantsCrossOrMount = dir > 0 ? desiredX > obsLeft - 4 : desiredX < obsRight + 4;
+			if (wantsCrossOrMount && distAhead <= 28 && distAhead >= -(obs.halfW * 1.45)) {
+				if (!nearestBlocking || distAhead < nearestBlocking.distAhead) {
+					nearestBlocking = { obs, ox, oy, distAhead };
+				}
+			}
+		}
+
+		if (!nearestBlocking) return false;
+
+		const { obs, ox, oy } = nearestBlocking;
+		const obsLeft = ox - obs.halfW;
+		const obsRight = ox + obs.halfW;
+		const obsTop = oy - obs.halfH + 2;
+		const crayonHeight = Math.max(16, floorYDoc - obsTop);
+		const docW = Math.max(320, document.documentElement.clientWidth || window.innerWidth);
+
+		// Does our target sit DIRECTLY ABOVE this resting crayon?
+		// If so, hop cleanly UP ONTO the crayon's top surface instead of endlessly vaulting back and forth!
+		const desiredIsAboveCrayon = desiredX >= obsLeft - 4 && desiredX <= obsRight + 4;
+		if (desiredIsAboveCrayon) {
+			const landX = Math.max(obsLeft + 8, Math.min(obsRight - 8, desiredX));
+			a.facing = dir;
+			a.floorHopCooldown = 0.22;
+			this.initiateBallisticJump(
+				a,
+				landX,
+				obsTop,
+				`crayon_obs_${obs.id}`,
+				'viewport_floor',
+				0.055,
+				crayonHeight + 12
+			);
+			return true;
+		}
+
+		// Target is past the far side of the crayon -> crisp ballistic hurdle vault CLEANLY OVER it!
+		const apexClearance = Math.min(72, Math.max(32, crayonHeight + 16));
+		const vy = -Math.sqrt(2 * GRAVITY * apexClearance);
+		const flightTime = (2 * Math.abs(vy)) / GRAVITY;
+
+		const farEdge = dir > 0 ? obsRight + 16 : obsLeft - 16;
+		const clampedLandX = Math.max(14, Math.min(docW - 14, farEdge));
+		const vx = Math.max(-350, Math.min(350, (clampedLandX - a.x) / Math.max(0.2, flightTime)));
+
+		a.facing = dir;
+		a.floorHopCooldown = 0.24;
+		a.airGoalY = floorYDoc;
+		a.locoState = 'crouch_jump';
+		a.crouchDuration = 0.055;
+		a.crouchTimer = 0.055;
+		a.pendingJumpVx = vx;
+		a.pendingJumpVy = vy;
+		a.pendingJumpIgnoreLedgeId = 'viewport_floor';
+		a.pendingJumpTargetLedgeId = 'viewport_floor';
+		a.isWalking = false;
+		a.isScrubbing = false;
+		a.isMopping = false;
+		return true;
+	}
+
+	/**
+	 * PHASE 3 & PHASE 4 VERTICAL-TRANSIT ADAPTER (ISOLATED HOOK)
+	 * ----------------------------------------------------------
+	 * All out-of-reach vertical transitions (marks strictly in blank mid-wall space beyond
+	 * ledge reach, or climbing up to a high ledge/portal above jump height) route strictly
+	 * through this adapter:
+	 *   - Phase 3 replaces `direction === 'down'` with Verlet Rappelling Down anchored to
+	 *     `this.worldGravity.getAnchors()` (photo corners, header lip, wall nail).
+	 *   - Phase 4 replaces `direction === 'up'` with Propping & Climbing a Ladder Up from
+	 *     the grounded ledge/floor below.
+	 */
+	private planVerticalTransit(
+		a: CaretakerAgent,
+		targetX: number,
+		targetY: number,
+		direction: VerticalTransitDirection,
+		targetLedgeId: string | null,
+		midWallWork: boolean,
+		allowLedgeSnap = true
+	): void {
+		const originLedgeId = a.currentLedgeId;
+		a.locoState = 'wall_transit';
+		a.currentLedgeId = null;
+		a.ridingCrayonId = null;
+		a.transitPlan = {
+			direction,
+			targetX,
+			targetY,
+			targetLedgeId,
+			originLedgeId,
+			allowLedgeSnap,
+			climbPhase: a.stridePhase,
+			midWallWork,
+		};
+	}
+
+	/**
+	 * Step the temporary Phase 2 wall-brace vertical transit slot.
+	 * Moves orthogonally/cleanly without sloppy diagonal zero-G floating, and hands back
+	 * to real gravity the instant a target ledge is reached or mid-wall work completes.
+	 */
+	private stepWallTransit(
+		a: CaretakerAgent,
+		workTargetX: number,
+		workTargetY: number,
+		footGoalX: number,
+		footGoalY: number,
+		dt: number,
+		speed: number,
+		allowReachWork: boolean
+	): boolean {
+		const plan = a.transitPlan;
+		if (!plan) {
+			a.locoState = 'airborne';
+			a.vy = 0;
+			a.vx = 0;
+			return false;
+		}
+
+		// If we are transiting to reach a specific destination ledge, check if we arrived on it!
+		if (plan.targetLedgeId) {
+			const destLedge = this.worldGravity.getLedgeById(plan.targetLedgeId);
+			if (destLedge) {
+				plan.targetY = destLedge.y;
+				plan.targetX = Math.max(destLedge.left + 8, Math.min(destLedge.right - 8, plan.targetX));
+			}
+		} else if (plan.midWallWork) {
+			// Dynamically track live moving target while mid-wall scrubbing/tracing
+			plan.targetX = footGoalX;
+			plan.targetY = footGoalY;
+		}
+
+		const dx = plan.targetX - a.x;
+		const dy = plan.targetY - a.y;
+		const dist = Math.hypot(dx, dy);
+
+		// If we were transiting to a ledge and arrived, snap firmly grounded!
+		if (plan.targetLedgeId && dist <= 12) {
+			const destLedge = this.worldGravity.getLedgeById(plan.targetLedgeId);
+			if (destLedge) {
+				a.x = Math.max(destLedge.left + 6, Math.min(destLedge.right - 6, plan.targetX));
+				a.y = destLedge.y;
+				a.locoState = 'grounded';
+				a.currentLedgeId = destLedge.id;
+				a.currentLedgeY = destLedge.y;
+				a.currentLedgeMaterial = destLedge.material;
+				a.heightOffSurface = 0;
+				a.transitPlan = null;
+				return false;
+			}
+		}
+
+		// If a DIFFERENT walkable ledge can physically reach the ACTUAL work target (workTargetY, not footGoalY!)
+		// and sits right by our feet, snap cleanly onto it! Never snap back onto `originLedgeId`.
+		if (plan.midWallWork && plan.allowLedgeSnap && allowReachWork) {
+			const near = this.worldGravity.findBestLedgeForTarget(workTargetX, workTargetY, MAX_REACH_UP, MAX_REACH_DOWN);
+			if (
+				near &&
+				near.canReach &&
+				near.ledge.id !== plan.originLedgeId &&
+				Math.abs(near.ledge.y - a.y) <= 14 &&
+				a.x >= near.ledge.left - 4 &&
+				a.x <= near.ledge.right + 4
+			) {
+				a.y = near.ledge.y;
+				a.x = Math.max(near.ledge.left + 6, Math.min(near.ledge.right - 6, a.x));
+				a.locoState = 'ledge_working';
+				a.currentLedgeId = near.ledge.id;
+				a.currentLedgeY = near.ledge.y;
+				a.currentLedgeMaterial = near.ledge.material;
+				a.heightOffSurface = 0;
+				a.transitPlan = null;
+				return Math.abs(near.standX - a.x) <= 16;
+			}
+		}
+
+		// Mid-wall arrival check
+		if (plan.midWallWork && dist <= 12) {
+			a.x = plan.targetX;
+			a.y = plan.targetY;
+			a.isWalking = false;
+			const surfaceBelow = this.worldGravity.findLedgeBelow(a.x, a.y - 2, 340);
+			a.heightOffSurface = surfaceBelow ? Math.max(0, surfaceBelow.y - a.y) : 140;
+			return true;
+		}
+
+		// Orthogonal wall-brace locomotion: climb/descend vertically first when going up/down,
+		// so transit never looks like casual diagonal zero-G spider floating!
+		const climbSpeed = Math.max(205, speed * 0.96);
+		const step = Math.min(dist, climbSpeed * dt);
+		let moveX = 0;
+		let moveY = 0;
+
+		if (plan.direction === 'up' || plan.direction === 'down') {
+			if (Math.abs(dy) > 8) {
+				moveY = Math.sign(dy) * Math.min(Math.abs(dy), step);
+				const rem = step - Math.abs(moveY);
+				if (rem > 0.1 && Math.abs(dx) > 1) {
+					moveX = Math.sign(dx) * Math.min(Math.abs(dx), rem);
+				}
+			} else if (Math.abs(dx) > 0.5) {
+				moveX = Math.sign(dx) * Math.min(Math.abs(dx), step);
+			}
+		} else if (dist > 0.5) {
+			moveX = (dx / dist) * step;
+			moveY = (dy / dist) * step;
+		}
+
+		a.x += moveX;
+		a.y += moveY;
+		if (Math.abs(moveX) > 1.2) {
+			a.facing = moveX >= 0 ? 1 : -1;
+		}
+		a.isWalking = step > 0.5;
+		a.stridePhase += dt * 13.5;
+		plan.climbPhase += dt * 13.5;
+
+		const surfaceBelow = this.worldGravity.findLedgeBelow(a.x, a.y - 2, 340);
+		a.heightOffSurface = surfaceBelow ? Math.max(0, surfaceBelow.y - a.y) : 140;
+
+		return plan.midWallWork && Math.hypot(plan.targetX - a.x, plan.targetY - a.y) <= 13;
+	}
+
+	/**
+	 * Release a caretaker from mid-wall transit back into real vertical gravity whenever
+	 * their mid-wall task finishes and they have open air beneath them.
+	 */
+	private dropToNearestLedgeIfFloating(a: CaretakerAgent, biasX?: number): boolean {
+		if (a.locoState !== 'wall_transit') return false;
+		const below = this.worldGravity.findLedgeBelow(a.x, a.y - 2, 650);
+		if (!below) return false;
+		if (below.y - a.y <= 14) {
+			a.y = below.y;
+			a.locoState = 'grounded';
+			a.currentLedgeId = below.id;
+			a.currentLedgeY = below.y;
+			a.currentLedgeMaterial = below.material;
+			a.heightOffSurface = 0;
+			a.transitPlan = null;
+			return true;
+		}
+		const targetX = biasX !== undefined ? Math.max(below.left + 8, Math.min(below.right - 8, biasX)) : a.x;
+		const clampedLandX = a.x + Math.max(-95, Math.min(95, targetX - a.x));
+		const safeLandX = Math.max(below.left + 8, Math.min(below.right - 8, clampedLandX));
+		this.initiateBallisticJump(a, safeLandX, below.y, below.id, null, 0, 4);
+		return true;
+	}
+
+	/**
+	 * Core gravity-grounded navigator: guides `a` strictly via walkable horizontal ledges,
+	 * ballistic ledge-to-ledge drops, crayon hops, and the isolated Phase 3/4 vertical-transit
+	 * adapter to reach `(targetX, targetY)`.
+	 *
+	 * Returns `true` when `a` is physically in working position to act on `(targetX, targetY)`.
+	 */
+	private navigateToWorkTarget(
+		a: CaretakerAgent,
+		targetX: number,
+		targetY: number,
+		dt: number,
+		moveSpeed: number,
+		allowReachWork: boolean,
+		waypointKey: string
+	): boolean {
+		// Track real waypoint progress so no oscillation or layout edge case can EVER stall an agent!
+		if (a.lastWaypointKey !== waypointKey) {
+			a.lastWaypointKey = waypointKey;
+			a.waypointTimer = 0;
+		} else {
+			a.waypointTimer += dt;
+		}
+
+		// 1. Complete active ballistic jump / anticipation crouch first
+		if (this.stepBallisticState(a, dt)) {
+			return false;
+		}
+
+		// Safety failsafe: if a single waypoint takes > 3.2s (or > 5.0s for return), route directly via wall_transit
+		const maxWaypointSec = allowReachWork ? 3.2 : 5.0;
+		if (a.waypointTimer > maxWaypointSec && !(a.locoState === 'wall_transit' && a.transitPlan && !a.transitPlan.allowLedgeSnap)) {
+			const approachDir = targetX >= a.x ? 1 : -1;
+			const dir: VerticalTransitDirection =
+				targetY > a.y + 8 ? 'down' : targetY < a.y - 8 ? 'up' : 'lateral';
+			this.planVerticalTransit(
+				a,
+				allowReachWork ? targetX - approachDir * 9 : targetX,
+				allowReachWork ? targetY + 13 : targetY,
+				dir,
+				null,
+				true,
+				false
+			);
+		}
+
+		// 2. Complete or update active Phase 3/4 vertical transit
+		if (a.locoState === 'wall_transit') {
+			const approachDir = Math.abs(targetX - a.x) > 4 ? (targetX >= a.x ? 1 : -1) : a.facing;
+			const desiredFootX = allowReachWork ? targetX - approachDir * 9 : targetX;
+			const desiredFootY = allowReachWork ? targetY + 13 : targetY;
+			const reached = this.stepWallTransit(
+				a,
+				targetX,
+				targetY,
+				desiredFootX,
+				desiredFootY,
+				dt,
+				moveSpeed,
+				allowReachWork
+			);
+			if (reached && allowReachWork) {
+				a.hasActiveReachTarget = true;
+				a.reachTargetX = targetX;
+				a.reachTargetY = targetY;
+				a.reachOffsetY = targetY - a.y;
+			}
+			return reached;
+		}
+
+		// 3. Grounded or ledge_working on a real WorldLedge (or resting floor crayon top)
+		const currentLedge = this.syncGroundedLedge(a);
+		if (!currentLedge) {
+			this.enterAirborne(a, 0, 0, null, null);
+			return false;
+		}
+
+		// If perched atop a resting floor crayon and target moved horizontally off the crayon, hop cleanly down to floor!
+		if (a.ridingCrayonId && (targetX < currentLedge.left - 18 || targetX > currentLedge.right + 18 || targetY < currentLedge.y - MAX_REACH_UP - 6)) {
+			const floorLedge = this.worldGravity.getFloorLedge();
+			const dir = targetX >= a.x ? 1 : -1;
+			const dropLandX = dir > 0 ? currentLedge.right + 14 : currentLedge.left - 14;
+			const docW = Math.max(320, document.documentElement.clientWidth || window.innerWidth);
+			a.ridingCrayonId = null;
+			this.initiateBallisticJump(
+				a,
+				Math.max(12, Math.min(docW - 12, dropLandX)),
+				floorLedge.y,
+				'viewport_floor',
+				currentLedge.id,
+				0.04,
+				8
+			);
+			return false;
+		}
+
+		const pad = Math.min(8, (currentLedge.right - currentLedge.left) * 0.12);
+		const ledgeMinX = currentLedge.left + pad;
+		const ledgeMaxX = currentLedge.right - pad;
+
+		// Helper for grounded horizontal walking along `currentLedge` (with floor crayon awareness!)
+		const walkAlongCurrentLedge = (destX: number, walkSpd: number): boolean => {
+			const clampedDest = Math.max(ledgeMinX, Math.min(ledgeMaxX, destX));
+			const dx = clampedDest - a.x;
+			if (Math.abs(dx) <= 4) {
+				a.x = clampedDest;
+				a.isWalking = false;
+				return true;
+			}
+
+			if (Math.abs(dx) > 6) {
+				a.facing = dx >= 0 ? 1 : -1;
+			}
+
+			// Check for resting or rolling floor crayons before stepping forward on the floor!
+			if (
+				currentLedge.id === 'viewport_floor' &&
+				this.maybeHopOverFloorCrayon(a, clampedDest, currentLedge.y)
+			) {
+				return false;
+			}
+
+			const step = Math.min(Math.abs(dx), walkSpd * dt);
+			const dir = Math.sign(dx);
+			a.x = Math.max(ledgeMinX, Math.min(ledgeMaxX, a.x + dir * step));
+			a.y = currentLedge.y;
+			a.locoState = 'grounded';
+			a.isWalking = true;
+			this.advanceStrideAndFootsteps(a, dt * 15.5);
+			this.maybeDropDampFootprint(a, dir * step, 0, step);
+
+			// Blot damp paper wake while trotting with linen cloth
+			if (a.wardrobe.carryingCloth && this.waterEngine?.hasWater()) {
+				const hx = a.x + a.facing * 9;
+				const hy = a.y - 10;
+				if (a.lastWalkMopX !== null && a.lastWalkMopY !== null && Math.hypot(hx - a.lastWalkMopX, hy - a.lastWalkMopY) < 88) {
+					this.waterEngine.mopSegment(a.lastWalkMopX, a.lastWalkMopY, hx, hy, 60);
+				} else {
+					this.waterEngine.mopAt(hx, hy, 60);
+				}
+				this.blotFootprintsNear(hx, hy, 48);
+				a.lastWalkMopX = hx;
+				a.lastWalkMopY = hy;
+			}
+
+			return Math.abs(clampedDest - a.x) <= 6;
+		};
+
+		// Case A: Can we stand right on `currentLedge` and physically reach `(targetX, targetY)`?
+		if (allowReachWork) {
+			const verticalDelta = currentLedge.y - targetY; // >0 = above feet, <0 = below lip
+			const inVertReach = verticalDelta >= -MAX_REACH_DOWN && verticalDelta <= MAX_REACH_UP;
+			const horizGapFromLedge = Math.abs(targetX - Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX)));
+
+			if (inVertReach && horizGapFromLedge <= 26) {
+				// Stable approach X without facing-flip oscillation!
+				const distToTargetX = Math.abs(targetX - a.x);
+				if (distToTargetX <= 16) {
+					a.locoState = 'ledge_working';
+					a.isWalking = false;
+					a.y = currentLedge.y;
+					a.reachOffsetY = targetY - a.y;
+					a.hasActiveReachTarget = true;
+					a.reachTargetX = targetX;
+					a.reachTargetY = targetY;
+					if (distToTargetX > 4) {
+						a.facing = targetX >= a.x ? 1 : -1;
+					}
+					return true;
+				}
+				const approachDir = targetX >= a.x ? 1 : -1;
+				const standX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX - approachDir * 9));
+				const arrivedX = walkAlongCurrentLedge(standX, moveSpeed);
+				if (arrivedX || Math.abs(a.x - standX) <= 12) {
+					a.locoState = 'ledge_working';
+					a.y = currentLedge.y;
+					a.reachOffsetY = targetY - a.y;
+					a.hasActiveReachTarget = true;
+					a.reachTargetX = targetX;
+					a.reachTargetY = targetY;
+					if (Math.abs(targetX - a.x) > 4) {
+						a.facing = targetX >= a.x ? 1 : -1;
+					}
+					return true;
+				}
+				return false;
+			}
+		} else {
+			// Exact ledge destination (e.g. returning home to a portal lip or margin ledge)
+			if (
+				Math.abs(currentLedge.y - targetY) <= 14 &&
+				targetX >= currentLedge.left - 24 &&
+				targetX <= currentLedge.right + 24
+			) {
+				const arrivedX = walkAlongCurrentLedge(targetX, moveSpeed);
+				return arrivedX || Math.abs(a.x - targetX) <= 14;
+			}
+		}
+
+		// Case B: Find the best walkable ledge for `(targetX, targetY)`
+		a.hasActiveReachTarget = false;
+		const match = this.worldGravity.findBestLedgeForTarget(
+			targetX,
+			targetY,
+			allowReachWork ? MAX_REACH_UP : 16,
+			allowReachWork ? MAX_REACH_DOWN : 16
+		);
+
+		if (match && match.canReach && match.ledge.id !== currentLedge.id) {
+			const destLedge = match.ledge;
+			const dy = destLedge.y - currentLedge.y;
+
+			// B1. GOING DOWN -> True ledge-to-ledge gravity drop!
+			if (dy > 8) {
+				const stepLedge = this.worldGravity.findNextStepDownLedge(currentLedge, match.standX, destLedge.y) ?? destLedge;
+				const ovL = Math.max(ledgeMinX, stepLedge.left + 8);
+				const ovR = Math.min(ledgeMaxX, stepLedge.right - 8);
+
+				let launchX: number;
+				let landX: number;
+				if (ovL <= ovR) {
+					// Direct vertical overlap: walk to aligned spot and hop straight down!
+					launchX = Math.max(ovL, Math.min(ovR, match.standX));
+					landX = launchX;
+				} else {
+					// Offset ledge below: walk to the near edge of currentLedge and arc down onto stepLedge
+					launchX = stepLedge.left > currentLedge.right ? ledgeMaxX : ledgeMinX;
+					landX = Math.max(stepLedge.left + 10, Math.min(stepLedge.right - 10, match.standX));
+					// Clamp horizontal arc distance so jump looks physically believable
+					const maxHoriz = Math.max(95, Math.min(185, Math.sqrt(Math.max(10, stepLedge.y - currentLedge.y)) * 12));
+					if (Math.abs(landX - launchX) > maxHoriz) {
+						landX = launchX + Math.sign(landX - launchX) * maxHoriz;
+						landX = Math.max(stepLedge.left + 8, Math.min(stepLedge.right - 8, landX));
+					}
+				}
+
+				if (Math.abs(a.x - launchX) > 10) {
+					walkAlongCurrentLedge(launchX, moveSpeed);
+					return false;
+				}
+
+				this.initiateBallisticJump(a, landX, stepLedge.y, stepLedge.id, currentLedge.id, 0.068, 8);
+				return false;
+			}
+
+			// B2. ROUGHLY LEVEL ACROSS A GAP (e.g. between 2-column `.lux-instrument` cards) -> Nimble gap leap!
+			if (Math.abs(dy) <= 16) {
+				const launchX = destLedge.left > currentLedge.right ? ledgeMaxX : ledgeMinX;
+				const nearDestX = destLedge.left > currentLedge.right ? destLedge.left + 10 : destLedge.right - 10;
+				const gap = Math.abs(nearDestX - launchX);
+
+				if (Math.abs(a.x - launchX) > 10) {
+					walkAlongCurrentLedge(launchX, moveSpeed);
+					return false;
+				}
+
+				if (gap <= MAX_GAP_LEAP_DIST) {
+					this.initiateBallisticJump(a, nearDestX, destLedge.y, destLedge.id, currentLedge.id, 0.072, 22);
+					return false;
+				}
+
+				// Wide gap: drop to a lower connecting ledge if available, else clean transit
+				const lower = this.worldGravity.findLedgeBelow(launchX, currentLedge.y + 8, 220, currentLedge.id);
+				if (lower) {
+					const landX = Math.max(lower.left + 10, Math.min(lower.right - 10, launchX));
+					this.initiateBallisticJump(a, landX, lower.y, lower.id, currentLedge.id, 0.068, 8);
+					return false;
+				}
+				this.planVerticalTransit(a, match.standX, destLedge.y, 'lateral', destLedge.id, false);
+				return false;
+			}
+
+			// B3. GOING UP -> Agile upward hop if within jump height, else Phase 4 ladder transit slot!
+			const upDist = currentLedge.y - destLedge.y;
+			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, match.standX));
+			if (Math.abs(a.x - alignX) > 12) {
+				walkAlongCurrentLedge(alignX, moveSpeed);
+				return false;
+			}
+
+			const landX = Math.max(destLedge.left + 8, Math.min(destLedge.right - 8, match.standX));
+			if (upDist <= MAX_UPWARD_HOP_HEIGHT && Math.abs(landX - a.x) <= 110) {
+				this.initiateBallisticJump(a, landX, destLedge.y, destLedge.id, currentLedge.id, 0.078, upDist + 14);
+				return false;
+			}
+
+			// Higher ledge above jump reach -> Phase 4 Ladder Up slot!
+			this.planVerticalTransit(a, landX, destLedge.y, 'up', destLedge.id, false);
+			return false;
+		}
+
+		// Case C: Target sits in blank mid-wall space beyond reach of any walkable ledge!
+		// Maximize real ledge walking & ledge-to-ledge gravity drops first, then invoke the Phase 3/4 adapter.
+		if (targetY > currentLedge.y + MAX_REACH_DOWN) {
+			// Can we drop down to a lower ledge that brings us closer to targetY first?
+			const stepLedge = this.worldGravity.findNextStepDownLedge(currentLedge, targetX, targetY);
+			if (stepLedge && stepLedge.y > currentLedge.y + 12) {
+				const ovL = Math.max(ledgeMinX, stepLedge.left + 8);
+				const ovR = Math.min(ledgeMaxX, stepLedge.right - 8);
+				const launchX =
+					ovL <= ovR
+						? Math.max(ovL, Math.min(ovR, targetX))
+						: stepLedge.left > currentLedge.right
+							? ledgeMaxX
+							: ledgeMinX;
+				if (Math.abs(a.x - launchX) > 10) {
+					walkAlongCurrentLedge(launchX, moveSpeed);
+					return false;
+				}
+				const landX = Math.max(stepLedge.left + 8, Math.min(stepLedge.right - 8, targetX));
+				const clampedLandX = launchX + Math.max(-145, Math.min(145, landX - launchX));
+				this.initiateBallisticJump(
+					a,
+					Math.max(stepLedge.left + 8, Math.min(stepLedge.right - 8, clampedLandX)),
+					stepLedge.y,
+					stepLedge.id,
+					currentLedge.id,
+					0.068,
+					8
+				);
+				return false;
+			}
+
+			// Walk directly above the mid-wall mark along currentLedge, then enter Phase 3 Rappel Down slot!
+			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
+			if (Math.abs(a.x - alignX) > 12) {
+				walkAlongCurrentLedge(alignX, moveSpeed);
+				return false;
+			}
+			this.planVerticalTransit(
+				a,
+				allowReachWork ? targetX - a.facing * 9 : targetX,
+				allowReachWork ? targetY + 13 : targetY,
+				'down',
+				null,
+				allowReachWork
+			);
+			return false;
+		}
+
+		// Target is above currentLedge beyond reach -> walk directly underneath, then enter Phase 4 Ladder Up slot!
+		const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
+		if (Math.abs(a.x - alignX) > 12) {
+			walkAlongCurrentLedge(alignX, moveSpeed);
+			return false;
+		}
+		const dir: VerticalTransitDirection = targetY < currentLedge.y - MAX_REACH_UP ? 'up' : 'lateral';
+		this.planVerticalTransit(
+			a,
+			allowReachWork ? targetX - a.facing * 9 : targetX,
+			allowReachWork ? targetY + 13 : targetY,
+			dir,
+			null,
+			allowReachWork
+		);
+		return false;
+	}
+
+	/** Update the lightweight 3-node gravity-driven Verlet cloth tail for a helper's linen rag */
+	private stepVerletClothTail(a: CaretakerAgent, dt: number): void {
+		const pose = this.computePose(a);
+		const s = a.scale;
+		const f = a.facing;
+
+		// Pin node 0 to the trailing lower corner of the folded linen cloth held in frontHand
+		const anchorX = a.x + (pose.frontHand.x - f * 2.4) * s;
+		const anchorY = a.y + (pose.frontHand.y + 1.8) * s;
+
+		const nodes = a.clothTail;
+		const segLen = 3.15 * s;
+
+		if (!a.clothTailInit || Math.hypot(nodes[0].x - anchorX, nodes[0].y - anchorY) > 65) {
+			for (let i = 0; i < 3; i++) {
+				nodes[i].x = anchorX - f * i * 0.6 * s;
+				nodes[i].y = anchorY + i * segLen;
+				nodes[i].px = nodes[i].x;
+				nodes[i].py = nodes[i].y;
+			}
+			a.clothTailInit = true;
+			return;
+		}
+
+		// Pin root node to live cloth hand corner
+		nodes[0].px = nodes[0].x;
+		nodes[0].py = nodes[0].y;
+		nodes[0].x = anchorX;
+		nodes[0].y = anchorY;
+
+		const dtSq = dt * dt;
+		const drag = 0.87;
+		const clothGravity = 980;
+		// Crisp shake whip impulse when wringing out the rag!
+		const wringWhip =
+			a.wringTimer > 0
+				? Math.sin((1 - a.wringTimer / Math.max(0.05, a.wringDuration)) * Math.PI * 6) * 2600 * f
+				: 0;
+
+		for (let i = 1; i < 3; i++) {
+			const n = nodes[i];
+			const vx = (n.x - n.px) * drag;
+			const vy = (n.y - n.py) * drag;
+			n.px = n.x;
+			n.py = n.y;
+			n.x += vx + wringWhip * dtSq * i;
+			n.y += vy + clothGravity * dtSq;
+		}
+
+		// 3 constraint iterations for crisp damp-linen drape without rubbery stretching
+		for (let iter = 0; iter < 3; iter++) {
+			for (let i = 0; i < 2; i++) {
+				const p0 = nodes[i];
+				const p1 = nodes[i + 1];
+				const dx = p1.x - p0.x;
+				const dy = p1.y - p0.y;
+				const d = Math.hypot(dx, dy) || 0.0001;
+				const diff = (d - segLen) / d;
+				if (i === 0) {
+					p1.x -= dx * diff;
+					p1.y -= dy * diff;
+				} else {
+					p0.x += dx * diff * 0.35;
+					p0.y += dy * diff * 0.35;
+					p1.x -= dx * diff * 0.65;
+					p1.y -= dy * diff * 0.65;
+				}
+			}
+		}
+	}
+
 	private stepAgents(dt: number): boolean {
 		let alive = false;
 
 		for (const a of this.agents) {
 			if (a.phase === 'done') continue;
 			alive = true;
+
+			// Decay cushioned landing squash & floor hop cooldown
+			if (a.landingSquash > 0) {
+				a.landingSquash = Math.max(0, a.landingSquash - dt * 9.5);
+			}
+			if (a.floorHopCooldown > 0) {
+				a.floorHopCooldown = Math.max(0, a.floorHopCooldown - dt);
+			}
 
 			if (a.portal) {
 				const r = a.portal.el.getBoundingClientRect();
@@ -1431,7 +2604,7 @@ export class GalleryCaretakers {
 				a.emerge = p * 0.52;
 				if (a.portal) {
 					a.x = a.homeX;
-					a.y = a.homeY - 6 + p * 14;
+					a.y = a.homeY - 4 + p * 4;
 				} else {
 					const inset = a.marginSide === -1 ? 26 : -26;
 					a.x = a.homeX + inset * p;
@@ -1446,11 +2619,10 @@ export class GalleryCaretakers {
 						a.phaseTime = 0;
 					}
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
-			// Pixar Double-Take Anticipation Beat (~0.30s): freeze ~8 frames with alarmed head-tilt & subtle
-			// step-back recoil as they take in the drenched dripping mess, then lean forward eagerly!
 			if (a.phase === 'double_take') {
 				a.isWalking = false;
 				a.isScrubbing = false;
@@ -1458,11 +2630,10 @@ export class GalleryCaretakers {
 				a.emerge = 0.62;
 				const dur = a.doubleTakeDuration;
 				const p = Math.min(1, a.phaseTime / dur);
-				// Subtle 3.5px recoil step back during peak alarm, then lean forward into the trot!
 				const recoil = p < 0.72 ? Math.sin((p / 0.72) * Math.PI) * -3.6 * a.facing : (p - 0.72) * 14 * a.facing;
 				if (a.portal) {
 					a.x = a.homeX + recoil;
-					a.y = a.homeY + 8;
+					a.y = a.homeY;
 				} else {
 					const inset = a.marginSide === -1 ? 26 : -26;
 					a.x = a.homeX + inset + recoil;
@@ -1472,6 +2643,7 @@ export class GalleryCaretakers {
 					a.phase = 'hopping_out';
 					a.phaseTime = 0;
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
@@ -1479,38 +2651,56 @@ export class GalleryCaretakers {
 				a.isWalking = true;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				const dur = 0.22;
+				const dur = 0.2;
 				const p = Math.min(1, a.phaseTime / dur);
 				a.emerge = 0.52 + p * 0.48;
 				if (a.portal) {
-					a.y = a.homeY + 8 + p * 24 - Math.sin(p * Math.PI) * 6;
+					// Step crisply out onto the photo bottom frame lip (grounded!)
+					a.y = a.homeY;
+					a.x = a.homeX + a.facing * p * 10;
+					a.heightOffSurface = 0;
 				} else {
-					const inset = a.marginSide === -1 ? 52 : -52;
-					a.x = a.homeX + inset * (0.5 + p * 0.5);
+					const homeLedge = this.worldGravity.getLedgeById(a.homeLedgeId) ?? this.worldGravity.getFloorLedge();
+					const targetInsetX = a.marginSide === -1 ? homeLedge.left + 18 : homeLedge.right - 18;
+					const startX = a.homeX + (a.marginSide === -1 ? 26 : -26);
+					a.x = startX + (targetInsetX - startX) * p;
+					a.y = homeLedge.y;
+					a.currentLedgeId = homeLedge.id;
+					a.currentLedgeY = homeLedge.y;
+					a.currentLedgeMaterial = homeLedge.material;
+					a.heightOffSurface = 0;
 				}
-				a.stridePhase += dt * 15.5;
+				this.advanceStrideAndFootsteps(a, dt * 15.5);
 				if (p >= 1) {
 					a.emerge = 1;
 					a.phase = 'working';
 					a.phaseTime = 0;
+					a.locoState = 'grounded';
+					const ledge = this.worldGravity.findNearestLedgeAt(a.x, a.y, 18) ?? this.worldGravity.getFloorLedge();
+					a.currentLedgeId = ledge.id;
+					a.currentLedgeY = ledge.y;
+					a.currentLedgeMaterial = ledge.material;
+					a.y = ledge.y;
+					a.waypointTimer = 0;
+					a.lastWaypointKey = '';
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
 			if (a.phase === 'working') {
-				// 3-frame cloth-wring / shake flourish between major runs!
 				if (a.wringTimer > 0) {
 					a.isWalking = false;
 					a.isScrubbing = false;
 					a.isMopping = false;
 					a.wringTimer = Math.max(0, a.wringTimer - dt);
+					this.stepVerletClothTail(a, dt);
 					continue;
 				}
 
 				const job = a.jobs[a.jobIndex];
 				if (!job) {
-					// Before trotting home, glance around for any remaining un-dried wet patch or clinging droplet
-					// so helpers physically finish drying 100% of the sheet cleanly in Wave 1!
+					// Glance around for any remaining un-dried wet patch before heading home
 					if (
 						a.wardrobe.carryingCloth &&
 						this.waterEngine?.hasWater() &&
@@ -1550,8 +2740,14 @@ export class GalleryCaretakers {
 								lastMopX: a.lastWalkMopX,
 								lastMopY: a.lastWalkMopY,
 							});
+							this.stepVerletClothTail(a, dt);
 							continue;
 						}
+					}
+
+					// If finishing a mid-wall job in open air, drop naturally under gravity onto the nearest ledge below!
+					if (a.locoState === 'wall_transit') {
+						this.dropToNearestLedgeIfFloating(a, a.homeX);
 					}
 
 					if (a.wantsAdmire) {
@@ -1560,21 +2756,23 @@ export class GalleryCaretakers {
 						a.isScrubbing = false;
 						a.isMopping = false;
 						a.isWalking = false;
+						a.hasActiveReachTarget = false;
 					} else {
 						a.phase = 'returning';
 						a.phaseTime = 0;
 						a.isScrubbing = false;
 						a.isMopping = false;
 						a.isWalking = true;
+						a.hasActiveReachTarget = false;
+						a.transitPlan = null;
 					}
+					this.stepVerletClothTail(a, dt);
 					continue;
 				}
 
 				if (job.kind === 'erase_stroke') {
 					a.isMopping = false;
 
-					// For bottom-up drip catching: BEFORE arrival, track the live falling bottom head
-					// of BOTH single drips AND clustered drips so the helper ALWAYS intercepts the lowest bead!
 					if (!job.reachedStart && job.isDrip && job.bottomUp && this.pigmentMelt) {
 						if (job.clusterDrips && job.clusterDrips.length > 0) {
 							let lowestLiveY = job.points[0]?.y ?? -Infinity;
@@ -1640,8 +2838,6 @@ export class GalleryCaretakers {
 								this.pigmentMelt?.removeDripRecord(member.id);
 							}
 						} else {
-							// Stamp 1 crisp dried teardrop bead at the bottom of the designated hero run
-							// so the Wave 2 detail-inspector can spot and polish it!
 							if (job.leaveResidue && job.points.length > 0) {
 								if (job.isDrip) {
 									const rDx = job.residueDx ?? job.points[0].dx;
@@ -1666,58 +2862,34 @@ export class GalleryCaretakers {
 
 						this.pigmentMelt?.syncMarkedPrintElements();
 						a.jobIndex++;
+						a.hasActiveReachTarget = false;
 
-						// Quick 3-frame cloth-wring / shake flourish between major pigment runs!
 						const nextJob = a.jobs[a.jobIndex];
-						if (a.wardrobe.carryingCloth && job.points.length >= 3 && nextJob) {
+						if (a.locoState === 'wall_transit') {
+							// Drop cleanly under real gravity onto a ledge between disconnected jobs!
+							const nextAnchor = nextJob ? this.getJobAnchor(nextJob) : { x: a.homeX, y: a.homeY };
+							if (Math.hypot(nextAnchor.x - a.x, nextAnchor.y - a.y) > 90) {
+								this.dropToNearestLedgeIfFloating(a, nextAnchor.x);
+							}
+						}
+
+						if (a.wardrobe.carryingCloth && job.points.length >= 3 && nextJob && a.locoState !== 'airborne') {
 							a.wringDuration = 0.18;
 							a.wringTimer = 0.18;
 							this.spawnClothWringFlecks(a);
 						}
+						this.stepVerletClothTail(a, dt);
 						continue;
 					}
 
 					const pt = this.resolveStrokePt(rawPt);
 					const scrubRad = job.eraseRadius;
-
-					// Update facing with hysteresis (> 16px) so helper never jitters on vertical drips
-					if (Math.abs(pt.x - a.x) > 16) {
-						a.facing = pt.x >= a.x ? 1 : -1;
-					}
-
-					const desiredFootX = pt.x - a.facing * 9;
-					const desiredFootY = pt.y + 13;
-					const dx = desiredFootX - a.x;
-					const dy = desiredFootY - a.y;
-					const dist = Math.hypot(dx, dy);
+					const wpKey = `stroke:${a.jobIndex}:${job.pointIndex}:${job.reachedStart ? 1 : 0}`;
 
 					if (!job.reachedStart) {
-						const step = Math.min(dist, a.walkSpeed * dt);
-						if (dist - step > 10) {
-							a.x += (dx / dist) * step;
-							a.y += (dy / dist) * step;
-							a.isWalking = true;
-							a.isScrubbing = false;
-							a.stridePhase += dt * 15.5;
-							this.maybeDropDampFootprint(a, dx, dy, step);
-							// While trotting across drenched paper with linen cloth out front, blot a realistic ~60px wake!
-							if (a.wardrobe.carryingCloth && this.waterEngine?.hasWater()) {
-								const hx = a.x + a.facing * 9;
-								const hy = a.y - 10;
-								if (a.lastWalkMopX !== null && a.lastWalkMopY !== null) {
-									this.waterEngine.mopSegment(a.lastWalkMopX, a.lastWalkMopY, hx, hy, 60);
-								} else {
-									this.waterEngine.mopAt(hx, hy, 60);
-								}
-								this.blotFootprintsNear(hx, hy, 48);
-								a.lastWalkMopX = hx;
-								a.lastWalkMopY = hy;
-							}
-						} else {
-							if (dist > 0.5) {
-								a.x += (dx / dist) * step;
-								a.y += (dy / dist) * step;
-							}
+						a.isScrubbing = false;
+						const inReach = this.navigateToWorkTarget(a, pt.x, pt.y, dt, a.walkSpeed, true, wpKey);
+						if (inReach) {
 							job.reachedStart = true;
 							job.lastEraseX = pt.x;
 							job.lastEraseY = pt.y;
@@ -1734,92 +2906,87 @@ export class GalleryCaretakers {
 							job.pointIndex = Math.min(job.points.length, 1);
 						}
 					} else {
-						// Continuously trace & scrub along the drip (bottom-to-top) or stroke right under their hand!
-						a.isScrubbing = true;
-						a.scrubPhase += dt * 28;
+						const inReach = this.navigateToWorkTarget(a, pt.x, pt.y, dt, a.scrubSpeed, true, wpKey);
+						const nearWorkPt = inReach || Math.hypot(a.x - pt.x, a.y - pt.y) < 110;
 
-						const step = Math.min(dist, a.scrubSpeed * dt);
-						if (dist > 0.5) {
-							a.x += (dx / dist) * step;
-							a.y += (dy / dist) * step;
-							a.isWalking = dist > 4;
-							a.stridePhase += dt * 15;
-							if (a.isWalking) this.maybeDropDampFootprint(a, dx, dy, step);
-						}
+						if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump' && nearWorkPt) {
+							a.isScrubbing = true;
+							a.scrubPhase += dt * 28;
+							const handX = a.hasActiveReachTarget ? pt.x : a.x + a.facing * 9;
+							const handY = a.hasActiveReachTarget ? pt.y : a.y - 13;
+							const lx = job.lastEraseX ?? handX;
+							const ly = job.lastEraseY ?? handY;
 
-						const handX = a.x + a.facing * 9;
-						const handY = a.y - 13;
-						const lx = job.lastEraseX ?? handX;
-						const ly = job.lastEraseY ?? handY;
-						this.waxEngine.eraseSegment(lx, ly, handX, handY, scrubRad);
-						this.waxEngine.eraseBrushAt(handX, handY, scrubRad, true);
-						this.pigmentMelt?.absorbAt(handX, handY, scrubRad);
-						if (this.waterEngine?.hasWater()) {
-							this.waterEngine.mopSegment(lx, ly, handX, handY, 64);
-							this.blotFootprintsNear(handX, handY, 50);
-						}
-						this.absorbClothPigment(a, job.pigment, dt * 0.95);
-						job.lastEraseX = handX;
-						job.lastEraseY = handY;
-						a.lastWalkMopX = handX;
-						a.lastWalkMopY = handY;
-						this.callbacks?.onScrubTick?.();
-
-						// Remove individual clustered drip records ONLY as the bottom-to-top sweep finishes them!
-						if (job.clusterDrips) {
-							const cxStage = this.waxEngine.getStageCenterX();
-							for (const member of job.clusterDrips) {
-								if (member.removed) continue;
-								const passed = job.bottomUp ? handY <= member.minY - 6 : handY >= member.maxY + 8;
-								if (passed) {
-									member.removed = true;
-									this.absorbClothPigment(a, member.pigment, 0.24);
-									if (member.leaveResidue) {
-										this.waxEngine.stampPooledBeadResidue(cxStage + member.endDx, member.endY, member.pigment);
-										this.pendingResidues.push({ dx: member.endDx, y: member.endY, pigment: member.pigment });
-									}
-									this.pigmentMelt?.removeDripRecord(member.id);
+							// Smoothly scrub right along the segment when within working range
+							if (Math.hypot(handX - lx, handY - ly) < 96) {
+								this.waxEngine.eraseSegment(lx, ly, handX, handY, scrubRad);
+								if (this.waterEngine?.hasWater()) {
+									this.waterEngine.mopSegment(lx, ly, handX, handY, 64);
 								}
 							}
-						}
+							this.waxEngine.eraseBrushAt(handX, handY, scrubRad, true);
+							this.pigmentMelt?.absorbAt(handX, handY, scrubRad);
+							if (this.waterEngine?.hasWater()) {
+								this.waterEngine.mopAt(handX, handY, 64);
+								this.blotFootprintsNear(handX, handY, 50);
+							}
+							this.absorbClothPigment(a, job.pigment, dt * 0.95);
+							job.lastEraseX = handX;
+							job.lastEraseY = handY;
+							a.lastWalkMopX = handX;
+							a.lastWalkMopY = handY;
+							this.callbacks?.onScrubTick?.();
 
-						if (dist - step <= 10) {
-							this.waxEngine.eraseSegment(lx, ly, pt.x, pt.y, scrubRad);
-							this.waxEngine.eraseBrushAt(pt.x, pt.y, scrubRad + 2, true);
-							this.pigmentMelt?.absorbAt(pt.x, pt.y, scrubRad + 2);
-							job.lastEraseX = pt.x;
-							job.lastEraseY = pt.y;
-							job.pointIndex++;
+							if (job.clusterDrips) {
+								const cxStage = this.waxEngine.getStageCenterX();
+								for (const member of job.clusterDrips) {
+									if (member.removed) continue;
+									const passed = job.bottomUp ? handY <= member.minY - 6 : handY >= member.maxY + 8;
+									if (passed) {
+										member.removed = true;
+										this.absorbClothPigment(a, member.pigment, 0.24);
+										if (member.leaveResidue) {
+											this.waxEngine.stampPooledBeadResidue(cxStage + member.endDx, member.endY, member.pigment);
+											this.pendingResidues.push({ dx: member.endDx, y: member.endY, pigment: member.pigment });
+										}
+										this.pigmentMelt?.removeDripRecord(member.id);
+									}
+								}
+							}
+
+							if (inReach) {
+								this.waxEngine.eraseSegment(lx, ly, pt.x, pt.y, scrubRad);
+								this.waxEngine.eraseBrushAt(pt.x, pt.y, scrubRad + 2, true);
+								this.pigmentMelt?.absorbAt(pt.x, pt.y, scrubRad + 2);
+								job.lastEraseX = pt.x;
+								job.lastEraseY = pt.y;
+								job.pointIndex++;
+							}
+						} else if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump') {
+							a.isScrubbing = false;
 						}
 					}
+					this.stepVerletClothTail(a, dt);
 					continue;
 				}
 
 				if (job.kind === 'scrub_residue') {
 					a.isMopping = false;
 					const spotX = this.waxEngine.getStageCenterX() + job.dx;
-					if (job.holdTime === 0 && Math.abs(spotX - a.x) > 16) {
-						a.facing = spotX >= a.x ? 1 : -1;
-					}
-					const desiredFootX = spotX - a.facing * 9;
-					const desiredFootY = job.y + 13;
-					const dx = desiredFootX - a.x;
-					const dy = desiredFootY - a.y;
-					const dist = Math.hypot(dx, dy);
+					const wpKey = `residue:${a.jobIndex}`;
+					const inReach =
+						job.holdTime > 0
+							? true
+							: this.navigateToWorkTarget(a, spotX, job.y, dt, a.walkSpeed, true, wpKey);
 
-					const step = Math.min(dist, a.walkSpeed * dt);
-					if (dist - step > 10 && job.holdTime === 0) {
-						a.x += (dx / dist) * step;
-						a.y += (dy / dist) * step;
-						a.isWalking = true;
-						a.isScrubbing = false;
-						a.stridePhase += dt * 15.5;
-						this.maybeDropDampFootprint(a, dx, dy, step);
-					} else {
-						// Two firm circular cloth polish passes right on the final dried teardrop bead!
+					if (inReach) {
 						a.isWalking = false;
 						a.isScrubbing = true;
 						a.scrubPhase += dt * 30;
+						a.hasActiveReachTarget = true;
+						a.reachTargetX = spotX;
+						a.reachTargetY = job.y;
+						a.reachOffsetY = job.y - a.y;
 						job.holdTime += dt;
 						const sx = spotX + Math.cos(a.scrubPhase) * 5.5;
 						const sy = job.y + Math.sin(a.scrubPhase) * 4.5;
@@ -1828,16 +2995,19 @@ export class GalleryCaretakers {
 						this.callbacks?.onScrubTick?.();
 						if (job.holdTime >= 0.42) {
 							this.waxEngine.eraseBrushAt(spotX, job.y, 34, true);
+							a.hasActiveReachTarget = false;
 							a.jobIndex++;
 						}
+					} else {
+						a.isScrubbing = false;
 					}
+					this.stepVerletClothTail(a, dt);
 					continue;
 				}
 
 				if (job.kind === 'mop_water') {
 					a.isScrubbing = false;
 
-					// Skip this wet spot immediately if an earlier physical pass already dried it completely!
 					if (
 						job.waypointIndex === 0 &&
 						job.holdTime === 0 &&
@@ -1846,6 +3016,7 @@ export class GalleryCaretakers {
 					) {
 						this.waterEngine.removeWetSpot(job.spotId);
 						a.jobIndex++;
+						this.stepVerletClothTail(a, dt);
 						continue;
 					}
 
@@ -1853,80 +3024,72 @@ export class GalleryCaretakers {
 					if (!wp) {
 						this.waterEngine?.removeWetSpot(job.spotId);
 						a.jobIndex++;
+						this.stepVerletClothTail(a, dt);
 						continue;
 					}
 
-					if (Math.abs(wp.x - a.x) > 16) {
-						a.facing = wp.x >= a.x ? 1 : -1;
-					}
-					const desiredFootX = wp.x - a.facing * 10;
-					const desiredFootY = wp.y + 13;
-					const dx = desiredFootX - a.x;
-					const dy = desiredFootY - a.y;
-					const dist = Math.hypot(dx, dy);
-
-					// Physical cloth drying radius strictly matched to character's linen cloth (~64-78px, ZERO 700px nuke!)
 					const clothRad = Math.min(78, Math.max(64, job.radius));
 					const speed = job.waypointIndex === 0 ? a.walkSpeed : a.scrubSpeed * 1.18;
-					const step = Math.min(dist, speed * dt);
+					const wpKey = `mop:${a.jobIndex}:${job.waypointIndex}`;
+					const inReach = this.navigateToWorkTarget(a, wp.x, wp.y, dt, speed, true, wpKey);
+					const nearMopPt = inReach || Math.hypot(a.x - wp.x, a.y - wp.y) < 120;
 
-					if (dist > 0.5) {
-						a.x += (dx / dist) * step;
-						a.y += (dy / dist) * step;
-					}
-					a.isWalking = dist > 4;
-					a.isMopping = true;
-					a.stridePhase += dt * 15.5;
-					a.scrubPhase += dt * 26;
-					if (a.isWalking) this.maybeDropDampFootprint(a, dx, dy, step);
+					if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump' && nearMopPt) {
+						a.isMopping = true;
+						a.scrubPhase += dt * 26;
+						const baseX = inReach ? wp.x : a.x + a.facing * 10;
+						const baseY = inReach ? wp.y : a.y - 10;
+						const handX = baseX + Math.cos(a.scrubPhase) * 4.5;
+						const handY = baseY + Math.sin(a.scrubPhase * 1.3) * 3.2;
 
-					const handX = a.x + a.facing * 10 + Math.cos(a.scrubPhase) * 4.5;
-					const handY = a.y - 10 + Math.sin(a.scrubPhase * 1.3) * 3.2;
-
-					if (job.lastMopX !== null && job.lastMopY !== null) {
-						this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, handX, handY, clothRad);
-					} else if (a.lastWalkMopX !== null && a.lastWalkMopY !== null) {
-						this.waterEngine?.mopSegment(a.lastWalkMopX, a.lastWalkMopY, handX, handY, 62);
-					}
-					this.waterEngine?.mopAt(handX, handY, clothRad);
-					this.blotFootprintsNear(handX, handY, 54);
-					job.lastMopX = handX;
-					job.lastMopY = handY;
-					a.lastWalkMopX = handX;
-					a.lastWalkMopY = handY;
-					this.callbacks?.onMopTick?.();
-
-					if (dist - step <= 14) {
-						this.waterEngine?.mopAt(wp.x, wp.y, clothRad);
-						this.blotFootprintsNear(wp.x, wp.y, 54);
-						job.waypointIndex++;
-						if (job.waypointIndex >= job.sweepWaypoints.length) {
-							this.waterEngine?.removeWetSpot(job.spotId);
-							a.jobIndex++;
+						if (job.lastMopX !== null && job.lastMopY !== null && Math.hypot(handX - job.lastMopX, handY - job.lastMopY) < 96) {
+							this.waterEngine?.mopSegment(job.lastMopX, job.lastMopY, handX, handY, clothRad);
+						} else if (a.lastWalkMopX !== null && a.lastWalkMopY !== null && Math.hypot(handX - a.lastWalkMopX, handY - a.lastWalkMopY) < 96) {
+							this.waterEngine?.mopSegment(a.lastWalkMopX, a.lastWalkMopY, handX, handY, 62);
 						}
+						this.waterEngine?.mopAt(handX, handY, clothRad);
+						this.blotFootprintsNear(handX, handY, 54);
+						job.lastMopX = handX;
+						job.lastMopY = handY;
+						a.lastWalkMopX = handX;
+						a.lastWalkMopY = handY;
+						this.callbacks?.onMopTick?.();
+
+						if (inReach) {
+							this.waterEngine?.mopAt(wp.x, wp.y, clothRad);
+							this.blotFootprintsNear(wp.x, wp.y, 54);
+							job.waypointIndex++;
+							if (job.waypointIndex >= job.sweepWaypoints.length) {
+								this.waterEngine?.removeWetSpot(job.spotId);
+								a.hasActiveReachTarget = false;
+								a.jobIndex++;
+							}
+						}
+					} else if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump') {
+						a.isMopping = false;
 					}
+					this.stepVerletClothTail(a, dt);
 					continue;
 				}
 
 				if (job.kind === 'straighten') {
 					a.isScrubbing = false;
 					a.isMopping = false;
-					if (a.shoveTimer === 0 && Math.abs(job.x - a.x) > 26) {
-						a.facing = job.x >= a.x ? 1 : -1;
-					}
-					const targetX = job.x - a.facing * 18;
-					const targetY = job.y + 12;
-					const wdx = targetX - a.x;
-					const wdy = targetY - a.y;
-					const wDist = Math.hypot(wdx, wdy);
+					const wpKey = `type:${a.jobIndex}`;
+					const inReach =
+						a.shoveTimer > 0
+							? true
+							: this.navigateToWorkTarget(
+									a,
+									job.x,
+									job.y,
+									dt,
+									Math.max(240, a.walkSpeed * 1.05),
+									true,
+									wpKey
+								);
 
-					const step = Math.min(wDist, Math.max(240, a.walkSpeed * 1.05) * dt);
-					if (wDist - step > 14 && a.shoveTimer === 0) {
-						a.isWalking = true;
-						a.x += (wdx / wDist) * step;
-						a.y += (wdy / wDist) * step;
-						a.stridePhase += dt * 15.5;
-					} else {
+					if (inReach) {
 						a.isWalking = false;
 						if (a.shoveTimer === 0) {
 							this.typeEngine.straightenWord(job.wordId);
@@ -1934,50 +3097,65 @@ export class GalleryCaretakers {
 						a.shoveTimer += dt;
 						if (a.shoveTimer >= 0.24) {
 							a.shoveTimer = 0;
+							a.hasActiveReachTarget = false;
 							a.jobIndex++;
 						}
 					}
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
-			// Wave 2 Comedic Payoff: tiny proud pause to admire the spotless museum wall before slipping away!
 			if (a.phase === 'admiring') {
+				this.stepBallisticState(a, dt);
 				a.isWalking = false;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				if (a.phaseTime >= 0.38) {
+				if (a.phaseTime >= 0.38 && a.locoState !== 'airborne') {
 					a.phase = 'returning';
 					a.phaseTime = 0;
 					a.isWalking = true;
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
 			if (a.phase === 'returning') {
 				a.isScrubbing = false;
 				a.isMopping = false;
-				a.isWalking = true;
+				a.hasActiveReachTarget = false;
 				if (a.portal) {
 					a.portal.liftTarget = 1;
 				}
-				const destX = a.homeX;
-				const destY = a.portal ? a.homeY + 14 : a.homeY;
-				const dx = destX - a.x;
-				const dy = destY - a.y;
-				const dist = Math.hypot(dx, dy);
-				if (Math.abs(dx) > 3) a.facing = dx >= 0 ? 1 : -1;
 
-				if (dist > 12) {
-					const step = Math.min(dist, Math.min(350, Math.max(245, a.walkSpeed * 1.05)) * dt);
-					a.x += (dx / dist) * step;
-					a.y += (dy / dist) * step;
-					a.stridePhase += dt * 16;
-					this.maybeDropDampFootprint(a, dx, dy, step);
-				} else {
+				const homeLedge = this.worldGravity.getLedgeById(a.homeLedgeId);
+				const destX = a.portal
+					? a.homeX
+					: homeLedge
+						? a.marginSide === -1
+							? homeLedge.left + 8
+							: homeLedge.right - 8
+						: a.homeX;
+				const destY = a.portal ? a.homeY : homeLedge ? homeLedge.y : a.homeY;
+
+				const arrived = this.navigateToWorkTarget(
+					a,
+					destX,
+					destY,
+					dt,
+					Math.min(350, Math.max(245, a.walkSpeed * 1.05)),
+					false,
+					`return:${a.id}`
+				);
+
+				if (arrived || Math.hypot(destX - a.x, destY - a.y) <= 16) {
 					a.phase = 'tucking';
 					a.phaseTime = 0;
+					a.locoState = 'grounded';
+					a.transitPlan = null;
+					a.isWalking = false;
 				}
+				this.stepVerletClothTail(a, dt);
 				continue;
 			}
 
@@ -1987,9 +3165,11 @@ export class GalleryCaretakers {
 				const p = Math.min(1, a.phaseTime / dur);
 				a.emerge = 1 - p;
 				if (a.portal) {
-					a.y = a.homeY + 14 - p * 22;
+					a.y = a.homeY - p * 12;
 				} else {
-					a.x = a.homeX + (a.marginSide === -1 ? -16 : 16) * p;
+					const homeLedge = this.worldGravity.getLedgeById(a.homeLedgeId);
+					const baseX = homeLedge ? (a.marginSide === -1 ? homeLedge.left + 8 : homeLedge.right - 8) : a.homeX;
+					a.x = baseX + (a.marginSide === -1 ? -28 : 28) * p;
 				}
 				if (p >= 1) {
 					a.phase = 'done';
@@ -2000,11 +3180,16 @@ export class GalleryCaretakers {
 						}
 					}
 				}
+				this.stepVerletClothTail(a, dt);
 			}
 		}
 
 		return alive;
 	}
+
+	/* ==========================================================================
+	 * PREISER H0-SCALE ARCHITECTURAL MINIATURE LOOKDEV & RENDERING
+	 * ========================================================================== */
 
 	private render(): void {
 		const ctx = this.ctx;
@@ -2017,7 +3202,7 @@ export class GalleryCaretakers {
 		const sx = window.scrollX;
 		const sy = window.scrollY;
 
-		// Readable transient damp tinted footprints strictly on the caretaker overlay (fade over ~1.4s)
+		// Damp tinted shoeprints strictly on the caretaker overlay
 		for (const fp of this.footprints) {
 			const fx = fp.x - sx;
 			const fy = fp.y - sy;
@@ -2037,7 +3222,7 @@ export class GalleryCaretakers {
 			ctx.restore();
 		}
 
-		// Transient cloth-wring flecks (strictly on overlay canvas)
+		// Transient cloth-wring flecks
 		for (const fl of this.wringFlecks) {
 			const fx = fl.x - sx;
 			const fy = fl.y - sy;
@@ -2056,7 +3241,7 @@ export class GalleryCaretakers {
 		for (const a of visible) {
 			const cx = a.x - sx;
 			const cy = a.y - sy;
-			if (cx < -64 || cx > this.viewW + 64 || cy < -64 || cy > this.viewH + 64) continue;
+			if (cx < -72 || cx > this.viewW + 72 || cy < -72 || cy > this.viewH + 72) continue;
 
 			ctx.save();
 			if (
@@ -2073,7 +3258,7 @@ export class GalleryCaretakers {
 				ctx.clip();
 			}
 
-			this.drawMiniaturePerson(ctx, a, cx, cy);
+			this.drawMiniaturePerson(ctx, a, cx, cy, sx, sy);
 			ctx.restore();
 		}
 
@@ -2082,59 +3267,169 @@ export class GalleryCaretakers {
 
 	private computePose(a: CaretakerAgent): ArticulatedPose {
 		const f = a.facing;
-		const crouch = Math.max(0, 1 - a.emerge) * 4.5;
+		const emergeCrouch = Math.max(0, 1 - a.emerge) * 4.2;
 		const stride = a.isWalking ? Math.sin(a.stridePhase) : 0;
 		const strideCos = a.isWalking ? Math.cos(a.stridePhase) : 1;
-		const walkBob = a.isWalking ? Math.abs(stride) * 1.45 : 0;
+		const walkBob = a.isWalking && a.locoState === 'grounded' ? Math.abs(stride) * 1.45 : 0;
 		const shove = a.shoveTimer > 0 ? Math.sin((a.shoveTimer / 0.24) * Math.PI) : 0;
 		const working = a.isScrubbing || a.isMopping;
 		const isDoubleTake = a.phase === 'double_take';
 		const isAdmiring = a.phase === 'admiring';
 		const isWringing = a.wringTimer > 0;
+		const isCrouchJump = a.locoState === 'crouch_jump';
+		const isAirborne = a.locoState === 'airborne';
+		const isWallTransit = a.locoState === 'wall_transit';
+		const isLedgeWorking = a.locoState === 'ledge_working' && a.hasActiveReachTarget;
+
+		// Anticipation crouch progress (0 -> 1) and landing knee-bend squash (1 -> 0)
+		const jumpCrouchP = isCrouchJump
+			? Math.sin(Math.min(1, 1 - a.crouchTimer / Math.max(0.02, a.crouchDuration)) * Math.PI * 0.78)
+			: 0;
+		const squash = a.landingSquash;
+
+		// High-reach tiptoe stretch vs low-over-ledge crouch/kneel
+		const highReach01 =
+			isLedgeWorking && a.reachOffsetY < -24
+				? Math.min(1, (-a.reachOffsetY - 24) / 28)
+				: 0;
+		const lowReach01 =
+			isLedgeWorking && a.reachOffsetY > -6
+				? Math.min(1, (a.reachOffsetY + 6) / 30)
+				: 0;
 
 		const dtProg = isDoubleTake ? Math.min(1, a.phaseTime / Math.max(0.05, a.doubleTakeDuration)) : 0;
 		const dtAlarm = isDoubleTake ? (dtProg < 0.72 ? Math.sin((dtProg / 0.72) * Math.PI) : 0) : 0;
 		const dtLaunch = isDoubleTake && dtProg >= 0.72 ? (dtProg - 0.72) / 0.28 : 0;
 
-		const torsoAngle = isDoubleTake
-			? (-0.17 * dtAlarm + 0.26 * dtLaunch) * f
-			: isAdmiring
-				? -0.05 * f
-				: isWringing
-					? 0.08 * f
-					: (working ? 0.24 : a.isWalking ? 0.14 : 0.04) * f + shove * 0.22 * f + crouch * 0.06 * f;
+		const totalCrouch = emergeCrouch + jumpCrouchP * 4.4 + squash * 4.1 + lowReach01 * 5.4;
+		const tiptoeLift = highReach01 * 2.5;
 
-		const hipY = -15.5 + crouch * 0.65 - walkBob + dtAlarm * 1.2;
+		let torsoAngle: number;
+		if (isDoubleTake) {
+			torsoAngle = (-0.17 * dtAlarm + 0.26 * dtLaunch) * f;
+		} else if (isCrouchJump) {
+			torsoAngle = (0.34 * jumpCrouchP + 0.08) * f;
+		} else if (isAirborne) {
+			const airPitch = a.vy < -60 ? 0.22 : a.vy > 120 ? 0.08 : 0.16;
+			torsoAngle = airPitch * f;
+		} else if (isWallTransit) {
+			torsoAngle = 0.1 * f;
+		} else if (isAdmiring) {
+			torsoAngle = -0.05 * f;
+		} else if (isWringing) {
+			torsoAngle = 0.08 * f;
+		} else {
+			torsoAngle =
+				(working ? 0.22 : a.isWalking ? 0.14 : 0.04) * f +
+				shove * 0.22 * f +
+				lowReach01 * 0.36 * f -
+				highReach01 * 0.16 * f +
+				squash * 0.16 * f +
+				emergeCrouch * 0.05 * f;
+		}
+
+		const hipY =
+			-15.6 +
+			totalCrouch * 0.68 -
+			walkBob -
+			tiptoeLift +
+			dtAlarm * 1.2 +
+			(isAirborne ? -1.4 : 0);
 		const hip: Vec2 = { x: 0, y: hipY };
 
-		const torsoLen = 12.2 - crouch * 0.22;
+		const torsoLen = 12.2 - totalCrouch * 0.12 + highReach01 * 0.9;
 		const shoulder: Vec2 = {
 			x: hip.x + Math.sin(torsoAngle) * torsoLen,
 			y: hip.y - Math.cos(torsoAngle) * torsoLen,
 		};
 
-		const headTilt = isDoubleTake
-			? (-0.36 * dtAlarm + 0.18 * dtLaunch) * f
-			: isAdmiring
-				? Math.sin((a.phaseTime / 0.38) * Math.PI * 2) * 0.22 * f
-				: working
-					? 0.22 * f
-					: shove * 0.1 * f;
+		let headTilt: number;
+		if (isDoubleTake) {
+			headTilt = (-0.36 * dtAlarm + 0.18 * dtLaunch) * f;
+		} else if (isAdmiring) {
+			headTilt = Math.sin((a.phaseTime / 0.38) * Math.PI * 2) * 0.22 * f;
+		} else if (isAirborne) {
+			headTilt = (a.vy > 90 ? 0.28 : -0.1) * f;
+		} else if (highReach01 > 0.1) {
+			headTilt = -0.34 * highReach01 * f;
+		} else if (lowReach01 > 0.1) {
+			headTilt = 0.38 * lowReach01 * f;
+		} else {
+			headTilt = (working ? 0.2 : 0) * f + shove * 0.1 * f;
+		}
+
 		const head: Vec2 = {
-			x: shoulder.x + Math.sin(torsoAngle + headTilt * 0.5) * 4.8,
-			y: shoulder.y - Math.cos(torsoAngle + headTilt * 0.5) * 4.8,
+			x: shoulder.x + Math.sin(torsoAngle + headTilt * 0.5) * 4.85,
+			y: shoulder.y - Math.cos(torsoAngle + headTilt * 0.5) * 4.85,
 		};
 
-		const solveLeg = (phaseSign: number): { knee: Vec2; foot: Vec2; grounded: number } => {
+		// Solve articulated legs for airborne knee tuck, wall brace, tiptoes, crouch/squash, and walking stride
+		const solveLeg = (
+			phaseSign: number
+		): { knee: Vec2; foot: Vec2; footAngle: number; grounded: number } => {
+			if (isAirborne) {
+				// Crisp athletic mid-air tuck & bicycle: knees tucked cleanly up over crayons, extending before impact!
+				const isFront = phaseSign > 0;
+				const descending = Math.max(0, Math.min(1, (a.vy - 60) / 360));
+				const tuckPhase = Math.sin(a.stridePhase * 0.65 + (isFront ? 0 : Math.PI));
+				const thighAng = isFront
+					? (0.72 - descending * 0.42 + tuckPhase * 0.12) * f
+					: (-0.36 + descending * 0.22 - tuckPhase * 0.1) * f;
+				const kneeBend = isFront
+					? (1.15 - descending * 0.72) * f
+					: (0.85 - descending * 0.55) * f;
+				const thighLen = 8.0;
+				const shinLen = 7.7;
+				const knee: Vec2 = {
+					x: hip.x + Math.sin(thighAng) * thighLen,
+					y: hip.y + Math.cos(thighAng) * thighLen,
+				};
+				const shinAng = thighAng - kneeBend;
+				const foot: Vec2 = {
+					x: knee.x + Math.sin(shinAng) * shinLen,
+					y: Math.min(-2.2, knee.y + Math.cos(shinAng) * shinLen),
+				};
+				return {
+					knee,
+					foot,
+					footAngle: (isFront ? 0.22 : 0.34) * f * (1 - descending * 0.6),
+					grounded: 0,
+				};
+			}
+
+			if (isWallTransit) {
+				// Rhythmic vertical wall-brace stepping (not zero-G swimming!)
+				const climbPhase = (a.transitPlan?.climbPhase ?? a.stridePhase) + (phaseSign < 0 ? Math.PI : 0);
+				const stepLift = Math.max(0, Math.sin(climbPhase));
+				const footX = phaseSign * 2.2 * f;
+				const footY = -stepLift * 3.8;
+				const knee: Vec2 = {
+					x: hip.x + f * (2.6 + stepLift * 1.8),
+					y: hip.y + (footY - hip.y) * 0.46 - stepLift * 1.4,
+				};
+				return {
+					knee,
+					foot: { x: footX, y: footY },
+					footAngle: 0.18 * f,
+					grounded: 0.25,
+				};
+			}
+
 			if (!a.isWalking) {
-				const stanceSpread = working || shove > 0 || isDoubleTake ? 3.2 : 1.8;
+				const stanceSpread =
+					working || shove > 0 || isDoubleTake || isCrouchJump || squash > 0.15 || lowReach01 > 0.1
+						? 3.4 + squash * 0.9 + jumpCrouchP * 0.7
+						: 1.9;
 				const footX = phaseSign * stanceSpread * f;
-				const kneeX = hip.x + footX * 0.55 + f * (crouch * 0.5 + 0.8);
-				const kneeY = hip.y + (0 - hip.y) * 0.48 + crouch * 0.25;
+				const kneeFlare = totalCrouch * 0.52 + 0.8;
+				const kneeX = hip.x + footX * 0.55 + f * kneeFlare;
+				const kneeY = hip.y + (0 - hip.y) * 0.48 + totalCrouch * 0.26;
+				const footAngle = highReach01 > 0.15 ? 0.28 * highReach01 * f : 0;
 				return {
 					knee: { x: kneeX, y: kneeY },
-					foot: { x: footX, y: 0 },
-					grounded: 1,
+					foot: { x: footX, y: highReach01 > 0.15 ? -tiptoeLift * 0.55 : 0 },
+					footAngle,
+					grounded: Math.max(0.45, 1 - highReach01 * 0.45),
 				};
 			}
 
@@ -2142,7 +3437,7 @@ export class GalleryCaretakers {
 			const swing = Math.sin(legPhase);
 			const lift = Math.max(0, Math.cos(legPhase));
 			const thighAngle = swing * 0.48 * f + 0.06 * f;
-			const kneeBend = (0.14 + lift * 0.56 + crouch * 0.08) * f;
+			const kneeBend = (0.14 + lift * 0.58 + totalCrouch * 0.07) * f;
 			const thighLen = 8.1;
 			const shinLen = 7.9;
 
@@ -2154,10 +3449,15 @@ export class GalleryCaretakers {
 			const footRawY = knee.y + Math.cos(shinAngle) * shinLen;
 			const foot: Vec2 = {
 				x: knee.x + Math.sin(shinAngle) * shinLen,
-				y: Math.min(0, footRawY - lift * 1.4),
+				y: Math.min(0, footRawY - lift * 1.45),
 			};
 			const grounded = Math.max(0, 1 - Math.abs(foot.y) / 3.2);
-			return { knee, foot, grounded };
+			return {
+				knee,
+				foot,
+				footAngle: lift * 0.24 * f,
+				grounded,
+			};
 		};
 
 		const frontLeg = solveLeg(1);
@@ -2169,7 +3469,6 @@ export class GalleryCaretakers {
 		let backHand: Vec2;
 
 		if (isDoubleTake) {
-			// Alarmed hands-up recoil, then eager cloth-out-front launch!
 			const raise = dtAlarm * 4.2;
 			frontHand = {
 				x: shoulder.x + f * (7.2 + dtLaunch * 3.8),
@@ -2181,8 +3480,20 @@ export class GalleryCaretakers {
 			};
 			backElbow = { x: shoulder.x - f * 2.4, y: shoulder.y + 3.2 - raise * 0.4 };
 			backHand = { x: shoulder.x - f * 3.8, y: shoulder.y + 6.4 - raise * 0.7 };
+		} else if (isCrouchJump) {
+			// Arms swung back in anticipation of spring launch
+			frontElbow = { x: shoulder.x - f * (2.2 + jumpCrouchP * 2.4), y: shoulder.y + 4.4 };
+			frontHand = { x: shoulder.x - f * (3.6 + jumpCrouchP * 4.2), y: shoulder.y + 7.2 - jumpCrouchP * 1.2 };
+			backElbow = { x: shoulder.x - f * (3.0 + jumpCrouchP * 2.0), y: shoulder.y + 4.2 };
+			backHand = { x: shoulder.x - f * (5.2 + jumpCrouchP * 3.8), y: shoulder.y + 6.8 - jumpCrouchP * 1.4 };
+		} else if (isAirborne) {
+			// Dynamic mid-air arm counterbalance (reaching forward/out for balance!)
+			const liftArm = a.vy > 40 ? -3.4 : -1.2;
+			frontElbow = { x: shoulder.x + f * 4.8, y: shoulder.y + 1.8 + liftArm * 0.5 };
+			frontHand = { x: shoulder.x + f * 9.4, y: shoulder.y + 1.2 + liftArm };
+			backElbow = { x: shoulder.x - f * 4.2, y: shoulder.y + 1.6 + liftArm * 0.6 };
+			backHand = { x: shoulder.x - f * 8.2, y: shoulder.y + 0.6 + liftArm * 1.1 };
 		} else if (isWringing) {
-			// Snappy 3-frame cloth-wring / shake flourish with both hands together in front!
 			const wp = 1 - a.wringTimer / Math.max(0.05, a.wringDuration);
 			const snap = Math.sin(wp * Math.PI * 4) * 2.8;
 			frontHand = { x: shoulder.x + f * (8.4 + snap * 0.45), y: shoulder.y + 4.4 + snap };
@@ -2190,7 +3501,6 @@ export class GalleryCaretakers {
 			backHand = { x: shoulder.x + f * (6.2 - snap * 0.35), y: shoulder.y + 5.2 - snap * 0.7 };
 			backElbow = { x: shoulder.x + f * 2.2, y: shoulder.y + 5.6 };
 		} else if (isAdmiring) {
-			// Proud relaxed stance admiring the spotless wall
 			frontElbow = { x: shoulder.x + f * 2.8, y: shoulder.y + 5.0 };
 			frontHand = { x: shoulder.x + f * 4.8, y: shoulder.y + 8.8 };
 			backElbow = { x: shoulder.x - f * 2.2, y: shoulder.y + 5.2 };
@@ -2204,22 +3514,54 @@ export class GalleryCaretakers {
 		} else if (working) {
 			const sx = Math.cos(a.scrubPhase) * (a.isMopping ? 4.8 : 3.8);
 			const sy = Math.sin(a.scrubPhase * 1.4) * (a.isMopping ? 2.8 : 2.2);
-			frontHand = {
-				x: shoulder.x + f * 9.8 + sx,
-				y: shoulder.y + (a.isMopping ? 10.2 : 6.4) + sy,
-			};
-			frontElbow = {
-				x: (shoulder.x + frontHand.x) * 0.5 - f * 1.4,
-				y: (shoulder.y + frontHand.y) * 0.5 + 1.8,
-			};
-			backElbow = { x: shoulder.x - f * 2.6, y: shoulder.y + 4.8 };
-			backHand = { x: shoulder.x - f * 4.2, y: shoulder.y + 9.2 };
+
+			if (isLedgeWorking) {
+				// True physical IK-ish reach toward the target mark (up on tiptoes or leaning down over a ledge lip!)
+				const relX = (a.reachTargetX - a.x) / a.scale;
+				const relY = (a.reachTargetY - a.y) / a.scale;
+				const dxArm = relX - shoulder.x;
+				const dyArm = relY - shoulder.y;
+				const maxArm = 13.5;
+				const armDist = Math.hypot(dxArm, dyArm) || 0.001;
+				const clampedDist = Math.min(maxArm, Math.max(5.5, armDist));
+				frontHand = {
+					x: shoulder.x + (dxArm / armDist) * clampedDist + sx * 0.72,
+					y: shoulder.y + (dyArm / armDist) * clampedDist + sy * 0.72,
+				};
+				frontElbow = {
+					x: (shoulder.x + frontHand.x) * 0.5 - f * 1.3,
+					y: (shoulder.y + frontHand.y) * 0.5 + (highReach01 > 0.3 ? 1.2 : 1.8),
+				};
+
+				// Opposite arm counterbalances backward/upward when leaning low over a ledge lip!
+				backElbow = {
+					x: shoulder.x - f * (2.8 + lowReach01 * 3.2),
+					y: shoulder.y + 4.6 - lowReach01 * 3.8,
+				};
+				backHand = {
+					x: shoulder.x - f * (4.4 + lowReach01 * 5.2),
+					y: shoulder.y + 8.8 - lowReach01 * 6.8,
+				};
+			} else {
+				frontHand = {
+					x: shoulder.x + f * 9.8 + sx,
+					y: shoulder.y + (a.isMopping ? 10.2 : 6.4) + sy,
+				};
+				frontElbow = {
+					x: (shoulder.x + frontHand.x) * 0.5 - f * 1.4,
+					y: (shoulder.y + frontHand.y) * 0.5 + 1.8,
+				};
+				backElbow = { x: shoulder.x - f * 2.6, y: shoulder.y + 4.8 };
+				backHand = { x: shoulder.x - f * 4.2, y: shoulder.y + 9.2 };
+			}
 		} else {
-			// Urgent little trot holding the folded linen cloth eagerly out in front!
 			const armSwing = a.isWalking ? -stride * 0.45 : 0;
 			if (a.wardrobe.carryingCloth && a.isWalking) {
 				frontElbow = { x: shoulder.x + f * 4.6, y: shoulder.y + 3.4 };
-				frontHand = { x: shoulder.x + f * (9.2 + strideCos * 0.6), y: shoulder.y + 4.4 - Math.abs(stride) * 0.7 };
+				frontHand = {
+					x: shoulder.x + f * (9.2 + strideCos * 0.6),
+					y: shoulder.y + 4.4 - Math.abs(stride) * 0.7,
+				};
 			} else {
 				const frontUpperAngle = (0.34 + armSwing * 0.5) * f;
 				frontElbow = {
@@ -2232,7 +3574,7 @@ export class GalleryCaretakers {
 				};
 			}
 
-			const backUpperAngle = (-0.24 - armSwing * 0.85) * f;
+			const backUpperAngle = (-0.24 - armSwing * 0.85 - squash * 0.35) * f;
 			backElbow = {
 				x: shoulder.x + Math.sin(backUpperAngle) * 5.4,
 				y: shoulder.y + Math.cos(backUpperAngle) * 5.4,
@@ -2251,8 +3593,10 @@ export class GalleryCaretakers {
 			torsoAngle,
 			backKnee: backLeg.knee,
 			backFoot: backLeg.foot,
+			backFootAngle: backLeg.footAngle,
 			frontKnee: frontLeg.knee,
 			frontFoot: frontLeg.foot,
+			frontFootAngle: frontLeg.footAngle,
 			backElbow,
 			backHand,
 			frontElbow,
@@ -2262,23 +3606,137 @@ export class GalleryCaretakers {
 		};
 	}
 
-	private drawPersonShadow(ctx: CanvasRenderingContext2D, pose: ArticulatedPose, scale: number, emerge: number): void {
-		const alphaScale = Math.max(0.25, emerge);
+	/**
+	 * Draw an anatomically tapered limb segment (thigh -> knee, knee -> cuff, shoulder -> elbow -> cuff)
+	 * shaded purely with directional upper-left museum skylight (ZERO flat cartoon outlines!).
+	 */
+	private drawTaperedLimb(
+		ctx: CanvasRenderingContext2D,
+		ax: number,
+		ay: number,
+		bx: number,
+		by: number,
+		r0: number,
+		r1: number,
+		lightColor: string,
+		midColor: string,
+		shadeColor: string
+	): void {
+		const dx = bx - ax;
+		const dy = by - ay;
+		const len = Math.hypot(dx, dy);
+		if (len < 0.05) return;
+
+		const nx = -dy / len;
+		const ny = dx / len;
+
+		// Orient gradient from upper-left (-0.65, -0.76) across the limb thickness toward lower-right shadow flank
+		const lightDot = nx * -0.65 + ny * -0.76;
+		const gSign = lightDot >= 0 ? 1 : -1;
+		const midX = (ax + bx) * 0.5;
+		const midY = (ay + by) * 0.5;
+		const maxR = Math.max(r0, r1) * 1.15;
+
+		const grad = ctx.createLinearGradient(
+			midX + nx * maxR * gSign,
+			midY + ny * maxR * gSign,
+			midX - nx * maxR * gSign,
+			midY - ny * maxR * gSign
+		);
+		grad.addColorStop(0, lightColor);
+		grad.addColorStop(0.46, midColor);
+		grad.addColorStop(1, shadeColor);
+
+		ctx.fillStyle = grad;
+		ctx.beginPath();
+		ctx.moveTo(ax + nx * r0, ay + ny * r0);
+		ctx.lineTo(bx + nx * r1, by + ny * r1);
+		ctx.arc(bx, by, r1, Math.atan2(ny, nx), Math.atan2(-ny, -nx), false);
+		ctx.lineTo(ax - nx * r0, ay - ny * r0);
+		ctx.arc(ax, ay, r0, Math.atan2(-ny, -nx), Math.atan2(ny, nx), false);
+		ctx.closePath();
+		ctx.fill();
+	}
+
+	/**
+	 * 3D height-aware skylight cast shadow + grounded shoe ambient occlusion.
+	 * When grounded: crisp dark AO under each planted shoe sole + directional wall/ledge shadow.
+	 * When airborne: shadow physically detaches down-right proportional to `heightOffSurface`,
+	 * softening and spreading slightly until snapping crisp again on landing!
+	 */
+	private drawPersonShadow(
+		ctx: CanvasRenderingContext2D,
+		a: CaretakerAgent,
+		pose: ArticulatedPose,
+		scale: number
+	): void {
+		const alphaScale = Math.max(0.25, a.emerge);
+		const heightPx = Math.max(0, a.heightOffSurface);
+		const isAirborne = heightPx > 1.5;
+		const hNorm = Math.min(1, heightPx / 135);
+
+		// 1. Subtle proximity shadow cast directly onto the gallery wall behind the Preiser figure
+		const wallOffX = (2.1 + hNorm * 4.5) * scale;
+		const wallOffY = (2.6 + hNorm * 5.2) * scale;
+		const wallAlpha = (0.095 - hNorm * 0.042) * alphaScale;
+		if (wallAlpha > 0.015) {
+			ctx.save();
+			ctx.translate(wallOffX, wallOffY);
+			ctx.scale(scale * (1 + hNorm * 0.08), scale * (1 + hNorm * 0.06));
+			ctx.fillStyle = `rgba(24, 20, 16, ${wallAlpha.toFixed(3)})`;
+			ctx.strokeStyle = `rgba(24, 20, 16, ${wallAlpha.toFixed(3)})`;
+			ctx.lineCap = 'round';
+			ctx.lineJoin = 'round';
+			ctx.lineWidth = 4.6 + hNorm * 1.4;
+			ctx.beginPath();
+			ctx.moveTo(pose.hip.x, pose.hip.y + 1);
+			ctx.lineTo(pose.shoulder.x, pose.shoulder.y);
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.ellipse(pose.head.x, pose.head.y, 2.8 + hNorm * 0.5, 3.1 + hNorm * 0.5, 0, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.restore();
+		}
+
+		// 2. Ground / ledge projected shadow (physically detaches down-right when airborne!)
+		const detachX = Math.min(46, heightPx * 0.32);
+		const detachY = Math.min(140, heightPx);
+		const spread = 1 + hNorm * 0.34;
+		const groundFade = 1 - hNorm * 0.58;
+
 		const passes = [
-			{ alpha: 0.085 * alphaScale, extraW: 1.5, offX: 0.8, offY: 1.0 },
-			{ alpha: 0.135 * alphaScale, extraW: 0, offX: 0, offY: 0.4 },
+			{
+				alpha: 0.082 * alphaScale * groundFade,
+				extraW: 1.6 + hNorm * 2.2,
+				offX: 1.0 + detachX,
+				offY: 1.0 + detachY,
+			},
+			{
+				alpha: 0.145 * alphaScale * groundFade,
+				extraW: hNorm * 1.1,
+				offX: detachX * 0.96,
+				offY: 0.35 + detachY,
+			},
 		];
 
 		for (const pass of passes) {
+			if (pass.alpha <= 0.01) continue;
 			ctx.save();
-			ctx.transform(1, 0, 0.62, 0.34, pass.offX * scale, (1.1 + pass.offY) * scale);
+			ctx.transform(
+				spread,
+				0,
+				0.58 + hNorm * 0.14,
+				0.3 + hNorm * 0.06,
+				pass.offX,
+				pass.offY
+			);
 			ctx.scale(scale, scale);
-			ctx.strokeStyle = `rgba(17, 15, 13, ${pass.alpha.toFixed(3)})`;
-			ctx.fillStyle = `rgba(17, 15, 13, ${pass.alpha.toFixed(3)})`;
+			ctx.strokeStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
+			ctx.fillStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
 			ctx.lineCap = 'round';
 			ctx.lineJoin = 'round';
 
-			ctx.lineWidth = 2.7 + pass.extraW;
+			ctx.lineWidth = 2.4 + pass.extraW;
 			ctx.beginPath();
 			ctx.moveTo(pose.hip.x, pose.hip.y);
 			ctx.lineTo(pose.backKnee.x, pose.backKnee.y);
@@ -2288,13 +3746,13 @@ export class GalleryCaretakers {
 			ctx.lineTo(pose.frontFoot.x, pose.frontFoot.y);
 			ctx.stroke();
 
-			ctx.lineWidth = 5.4 + pass.extraW;
+			ctx.lineWidth = 5.2 + pass.extraW;
 			ctx.beginPath();
 			ctx.moveTo(pose.hip.x, pose.hip.y + 1.5);
 			ctx.lineTo(pose.shoulder.x, pose.shoulder.y);
 			ctx.stroke();
 
-			ctx.lineWidth = 2.0 + pass.extraW * 0.7;
+			ctx.lineWidth = 1.9 + pass.extraW * 0.6;
 			ctx.beginPath();
 			ctx.moveTo(pose.shoulder.x, pose.shoulder.y + 1);
 			ctx.lineTo(pose.backElbow.x, pose.backElbow.y);
@@ -2305,28 +3763,58 @@ export class GalleryCaretakers {
 			ctx.stroke();
 
 			ctx.beginPath();
-			ctx.ellipse(pose.head.x, pose.head.y, 2.9 + pass.extraW * 0.4, 3.2 + pass.extraW * 0.4, 0, 0, Math.PI * 2);
+			ctx.ellipse(pose.head.x, pose.head.y, 2.8 + pass.extraW * 0.35, 3.1 + pass.extraW * 0.35, 0, 0, Math.PI * 2);
 			ctx.fill();
 			ctx.restore();
 		}
 
-		ctx.save();
-		ctx.scale(scale, scale);
-		const shoes = [
-			{ pt: pose.backFoot, g: pose.footBackGrounded },
-			{ pt: pose.frontFoot, g: pose.footFrontGrounded },
-		];
-		for (const sh of shoes) {
-			if (sh.g <= 0.05) continue;
+		// 3. Crisp dark ambient-occlusion contact shadows directly under each planted shoe sole!
+		if (!isAirborne) {
+			ctx.save();
+			ctx.scale(scale, scale);
+			const shoes = [
+				{ pt: pose.backFoot, g: pose.footBackGrounded },
+				{ pt: pose.frontFoot, g: pose.footFrontGrounded },
+			];
+			for (const sh of shoes) {
+				if (sh.g <= 0.05) continue;
+				const g2 = sh.g * sh.g;
+				ctx.beginPath();
+				ctx.ellipse(sh.pt.x + a.facing * 0.65, 0.75, 2.55 * sh.g + 0.55, 0.95, 0, 0, Math.PI * 2);
+				ctx.fillStyle = `rgba(17, 14, 11, ${(0.34 * g2 * alphaScale).toFixed(3)})`;
+				ctx.fill();
+			}
+			ctx.restore();
+		} else if (hNorm < 0.88) {
+			// Soft detached elliptical drop shadow spot on the landing surface directly below the jumper
+			const spotAlpha = (1 - hNorm) * (1 - hNorm) * 0.19 * alphaScale;
+			ctx.save();
+			ctx.translate(detachX, detachY + 0.8);
+			ctx.scale(scale, scale);
 			ctx.beginPath();
-			ctx.ellipse(sh.pt.x + 0.6, 0.9, 2.6 * sh.g + 0.6, 1.05, 0, 0, Math.PI * 2);
-			ctx.fillStyle = `rgba(17, 15, 13, ${(0.26 * sh.g * alphaScale).toFixed(3)})`;
+			ctx.ellipse(0, 0, 4.4 * spread, 1.35 * spread, 0, 0, Math.PI * 2);
+			ctx.fillStyle = `rgba(17, 14, 11, ${spotAlpha.toFixed(3)})`;
 			ctx.fill();
+			ctx.restore();
 		}
-		ctx.restore();
 	}
 
-	private drawMiniaturePerson(ctx: CanvasRenderingContext2D, a: CaretakerAgent, cx: number, cy: number): void {
+	/**
+	 * Preiser H0-Scale Architectural Miniature Renderer:
+	 * - Zero cartoon ink outlines.
+	 * - Tapered anatomical limbs & sculpted shoes.
+	 * - Directional upper-left museum skylight shading & cool-umber lower-right flanks.
+	 * - Tailored studio coat/apron with ambient occlusion under chin, arms, and coat hem.
+	 * - Gravity-driven 3-node Verlet hanging stained linen cloth tail!
+	 */
+	private drawMiniaturePerson(
+		ctx: CanvasRenderingContext2D,
+		a: CaretakerAgent,
+		cx: number,
+		cy: number,
+		sx: number,
+		sy: number
+	): void {
 		const s = a.scale;
 		const f = a.facing;
 		const w = a.wardrobe;
@@ -2335,236 +3823,524 @@ export class GalleryCaretakers {
 		ctx.save();
 		ctx.translate(cx, cy);
 
-		this.drawPersonShadow(ctx, pose, s, a.emerge);
+		// 3D height-aware cast shadow & grounded shoe AO
+		this.drawPersonShadow(ctx, a, pose, s);
 
 		ctx.scale(s, s);
-		ctx.lineCap = 'round';
-		ctx.lineJoin = 'round';
 
-		// Back arm
-		ctx.strokeStyle = w.coatShade;
-		ctx.lineWidth = 2.05;
-		ctx.beginPath();
-		ctx.moveTo(pose.shoulder.x - f * 0.6, pose.shoulder.y + 1.2);
-		ctx.lineTo(pose.backElbow.x, pose.backElbow.y);
-		ctx.lineTo(pose.backHand.x, pose.backHand.y);
-		ctx.stroke();
+		// Back arm (shaded ~22% deeper for natural 3D depth separation without ink outlines)
+		const backSleeveLight = mixRgb(parseHexRgb(w.coat), COOL_UMBER_SHADOW, 0.22);
+		const backSleeveMid = mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.18);
+		const backSleeveDark = mixRgb(parseHexRgb(w.coatShade), COOL_UMBER_SHADOW, 0.42);
+		this.drawTaperedLimb(
+			ctx,
+			pose.shoulder.x - f * 0.65,
+			pose.shoulder.y + 1.15,
+			pose.backElbow.x,
+			pose.backElbow.y,
+			1.24,
+			0.94,
+			backSleeveLight,
+			backSleeveMid,
+			backSleeveDark
+		);
+		this.drawTaperedLimb(
+			ctx,
+			pose.backElbow.x,
+			pose.backElbow.y,
+			pose.backHand.x,
+			pose.backHand.y,
+			0.92,
+			0.72,
+			backSleeveLight,
+			backSleeveMid,
+			backSleeveDark
+		);
+		this.drawSculptedHand(ctx, pose.backHand.x, pose.backHand.y, w.skin, w.skinShade);
 
-		ctx.fillStyle = w.skin;
-		ctx.beginPath();
-		ctx.arc(pose.backHand.x, pose.backHand.y, 1.15, 0, Math.PI * 2);
-		ctx.fill();
+		// Back leg (tapered thigh -> knee -> trouser cuff) & sculpted leather shoe
+		const backLegMid = w.trousersBack;
+		const backLegLight = mixRgb(parseHexRgb(w.trousersBack), WARM_SKYLIGHT, 0.14);
+		const backLegDark = '#0C0B0A';
+		this.drawTaperedLimb(
+			ctx,
+			pose.hip.x - f * 0.45,
+			pose.hip.y,
+			pose.backKnee.x,
+			pose.backKnee.y,
+			1.58,
+			1.12,
+			backLegLight,
+			backLegMid,
+			backLegDark
+		);
+		this.drawTaperedLimb(
+			ctx,
+			pose.backKnee.x,
+			pose.backKnee.y,
+			pose.backFoot.x,
+			pose.backFoot.y - 0.9,
+			1.08,
+			0.82,
+			backLegLight,
+			backLegMid,
+			backLegDark
+		);
+		this.drawSculptedShoe(ctx, pose.backFoot.x, pose.backFoot.y, f, pose.backFootAngle, '#171513', '#2E2A25');
 
-		// Back leg & shoe
-		ctx.strokeStyle = w.trousersBack;
-		ctx.lineWidth = 2.65;
-		ctx.beginPath();
-		ctx.moveTo(pose.hip.x - f * 0.4, pose.hip.y);
-		ctx.lineTo(pose.backKnee.x, pose.backKnee.y);
-		ctx.lineTo(pose.backFoot.x, pose.backFoot.y - 0.8);
-		ctx.stroke();
-		this.drawShoe(ctx, pose.backFoot.x, pose.backFoot.y, f, '#151412');
+		// Front leg (tapered thigh -> knee -> trouser cuff) & sculpted leather shoe
+		this.drawTaperedLimb(
+			ctx,
+			pose.hip.x + f * 0.45,
+			pose.hip.y,
+			pose.frontKnee.x,
+			pose.frontKnee.y,
+			1.66,
+			1.16,
+			w.trousersLight,
+			w.trousers,
+			w.trousersBack
+		);
+		this.drawTaperedLimb(
+			ctx,
+			pose.frontKnee.x,
+			pose.frontKnee.y,
+			pose.frontFoot.x,
+			pose.frontFoot.y - 0.9,
+			1.12,
+			0.86,
+			w.trousersLight,
+			w.trousers,
+			w.trousersBack
+		);
+		this.drawSculptedShoe(ctx, pose.frontFoot.x, pose.frontFoot.y, f, pose.frontFootAngle, '#24211D', '#4A433B');
 
-		// Front leg & shoe
-		ctx.strokeStyle = w.trousers;
-		ctx.lineWidth = 2.75;
-		ctx.beginPath();
-		ctx.moveTo(pose.hip.x + f * 0.4, pose.hip.y);
-		ctx.lineTo(pose.frontKnee.x, pose.frontKnee.y);
-		ctx.lineTo(pose.frontFoot.x, pose.frontFoot.y - 0.8);
-		ctx.stroke();
-		this.drawShoe(ctx, pose.frontFoot.x, pose.frontFoot.y, f, '#1F1D1A');
-
-		// Studio coat torso
+		// Tailored studio smock / coat torso with directional upper-left museum skylight shading
 		ctx.save();
 		ctx.translate(pose.hip.x, pose.hip.y);
 		ctx.rotate(pose.torsoAngle);
 
-		ctx.beginPath();
-		ctx.moveTo(-2.7, -12.4);
-		ctx.quadraticCurveTo(0, -13.4, 2.7, -12.4);
-		ctx.lineTo(3.4, 1.4);
-		ctx.quadraticCurveTo(0, 2.2, -3.4, 1.4);
-		ctx.closePath();
-		ctx.fillStyle = w.coat;
-		ctx.fill();
-		ctx.strokeStyle = 'rgba(17, 17, 16, 0.28)';
-		ctx.lineWidth = 0.6;
-		ctx.stroke();
+		// Slight coat-hem flare when airborne or sprinting
+		const hemFlare = a.locoState === 'airborne' ? 0.65 : a.isWalking ? 0.25 : 0;
+
+		const coatGrad = ctx.createLinearGradient(-3.6, -12.5, 3.8, 2.2);
+		coatGrad.addColorStop(0, w.coatLight);
+		coatGrad.addColorStop(0.52, w.coat);
+		coatGrad.addColorStop(1, w.coatShade);
 
 		ctx.beginPath();
-		ctx.moveTo(-f * 2.5, -12.1);
-		ctx.lineTo(-f * 3.1, 1.3);
-		ctx.lineTo(-f * 0.6, 1.5);
-		ctx.lineTo(-f * 0.4, -12.3);
+		ctx.moveTo(-2.65, -12.2);
+		ctx.quadraticCurveTo(0, -13.5, 2.65, -12.2);
+		ctx.quadraticCurveTo(3.25 + hemFlare * 0.3, -5.2, 3.65 + hemFlare, 1.5);
+		ctx.quadraticCurveTo(0, 2.45, -3.65 - hemFlare, 1.5);
+		ctx.quadraticCurveTo(-3.25 - hemFlare * 0.3, -5.2, -2.65, -12.2);
 		ctx.closePath();
-		ctx.fillStyle = w.coatShade;
-		ctx.globalAlpha = 0.42;
+		ctx.fillStyle = coatGrad;
 		ctx.fill();
-		ctx.globalAlpha = 1;
 
+		// Soft ambient occlusion shadow under the coat hem & trailing shadow flank (zero ink stroke!)
+		ctx.save();
+		ctx.clip();
+		const hemAo = ctx.createLinearGradient(0, -0.8, 0, 2.5);
+		hemAo.addColorStop(0, 'rgba(28, 23, 18, 0)');
+		hemAo.addColorStop(1, 'rgba(28, 23, 18, 0.26)');
+		ctx.fillStyle = hemAo;
+		ctx.fillRect(-5, -1, 10, 4);
+
+		// Subtle directional lapel / seam fold along chest
+		ctx.fillStyle = 'rgba(28, 23, 18, 0.14)';
+		ctx.beginPath();
+		ctx.moveTo(f * 0.7, -12.6);
+		ctx.lineTo(f * 1.35, -7.2);
+		ctx.lineTo(f * 0.65, -7.6);
+		ctx.closePath();
+		ctx.fill();
+
+		// Subtle collar rim catching upper-left skylight
+		ctx.fillStyle = w.coatLight;
+		ctx.beginPath();
+		ctx.ellipse(-0.4, -12.4, 2.1, 0.75, -0.15, 0, Math.PI * 2);
+		ctx.fill();
+
+		// Soft ambient occlusion pocket tucked under front shoulder/arm
+		const armAo = ctx.createRadialGradient(f * 0.9, -9.2, 0.4, f * 0.9, -8.8, 3.4);
+		armAo.addColorStop(0, 'rgba(24, 20, 16, 0.22)');
+		armAo.addColorStop(1, 'rgba(24, 20, 16, 0)');
+		ctx.fillStyle = armAo;
+		ctx.fillRect(-4, -12.5, 8, 8);
+		ctx.restore();
+
+		// Woven conservator's linen apron (shaded purely with fabric light/shadow, zero cartoon outline)
 		if (w.hasApron) {
-			ctx.fillStyle = '#E4DFD3';
+			const apronGrad = ctx.createLinearGradient(-2.5, -9.5, 3.4, 3.0);
+			apronGrad.addColorStop(0, '#F5F2E8');
+			apronGrad.addColorStop(0.58, '#E4DFD3');
+			apronGrad.addColorStop(1, '#BEB6A5');
+
+			ctx.fillStyle = apronGrad;
 			ctx.beginPath();
-			ctx.moveTo(f * 0.2, -9.2);
-			ctx.lineTo(f * 2.9, -9.0);
-			ctx.lineTo(f * 3.2, 2.8);
-			ctx.lineTo(-f * 0.5, 2.6);
+			ctx.moveTo(f * 0.15, -9.3);
+			ctx.lineTo(f * 2.95, -9.0);
+			ctx.lineTo(f * 3.35 + hemFlare * 0.4 * f, 2.9);
+			ctx.quadraticCurveTo(f * 1.4, 3.4, -f * 0.55, 2.7);
 			ctx.closePath();
 			ctx.fill();
-			ctx.strokeStyle = 'rgba(24, 22, 18, 0.28)';
-			ctx.lineWidth = 0.5;
-			ctx.stroke();
+
+			// Waist tie shadow crease
+			ctx.fillStyle = 'rgba(34, 29, 23, 0.16)';
+			ctx.fillRect(-0.8, -2.5, 3.9, 0.65);
 		}
 		ctx.restore();
 
-		// Neck & head
-		ctx.strokeStyle = w.skin;
-		ctx.lineWidth = 1.65;
-		ctx.beginPath();
-		ctx.moveTo(pose.shoulder.x, pose.shoulder.y - 0.5);
-		ctx.lineTo(pose.head.x, pose.head.y + 2.2);
-		ctx.stroke();
+		// Tapered neck with chin cast ambient-occlusion shadow
+		this.drawTaperedLimb(
+			ctx,
+			pose.shoulder.x,
+			pose.shoulder.y - 0.6,
+			pose.head.x,
+			pose.head.y + 2.1,
+			0.92,
+			0.82,
+			w.skin,
+			w.skinShade,
+			mixRgb(parseHexRgb(w.skinShade), COOL_UMBER_SHADOW, 0.35)
+		);
 
+		// Sculpted head & multi-shape hair with upper-left skylight sheen (ZERO cartoon outline!)
 		ctx.save();
 		ctx.translate(pose.head.x, pose.head.y);
 		ctx.rotate(pose.headTilt);
 
+		const headGrad = ctx.createRadialGradient(-1.1, -1.2, 0.35, 0.25, 0.35, 3.6);
+		headGrad.addColorStop(0, w.skinLight);
+		headGrad.addColorStop(0.55, w.skin);
+		headGrad.addColorStop(1, w.skinShade);
+
 		ctx.beginPath();
 		ctx.ellipse(0, 0, 2.75, 3.15, 0, 0, Math.PI * 2);
-		ctx.fillStyle = w.skin;
+		ctx.fillStyle = headGrad;
 		ctx.fill();
-		ctx.strokeStyle = 'rgba(24, 20, 16, 0.24)';
-		ctx.lineWidth = 0.5;
-		ctx.stroke();
 
-		ctx.fillStyle = w.hair;
+		// Soft sculpted nose bridge hint on profile side
+		ctx.fillStyle = w.skinLight;
 		ctx.beginPath();
-		ctx.arc(-f * 0.35, -0.55, 2.85, Math.PI * 0.92, Math.PI * 2.12);
-		ctx.quadraticCurveTo(f * 1.4, -2.1, -f * 2.4, 0.7);
+		ctx.ellipse(f * 2.35, 0.15, 0.6, 0.85, f * 0.15, 0, Math.PI * 2);
+		ctx.fill();
+
+		// Subtle under-brow / cheekbone shadow modulation
+		ctx.fillStyle = 'rgba(54, 38, 28, 0.14)';
+		ctx.beginPath();
+		ctx.ellipse(f * 1.15, 1.35, 1.45, 0.85, -f * 0.15, 0, Math.PI * 2);
+		ctx.fill();
+
+		// Multi-shape sculpted hair mass + warm top-left skylight crown sheen
+		const hairGrad = ctx.createRadialGradient(-1.0, -2.0, 0.3, 0, -0.3, 3.9);
+		hairGrad.addColorStop(0, w.hairSheen);
+		hairGrad.addColorStop(0.45, w.hair);
+		hairGrad.addColorStop(1, '#12100E');
+		ctx.fillStyle = hairGrad;
+
+		// Primary crown silhouette
+		ctx.beginPath();
+		ctx.arc(-f * 0.35, -0.58, 2.9, Math.PI * 0.9, Math.PI * 2.12);
+		ctx.quadraticCurveTo(f * 1.45, -2.05, -f * 2.45, 0.72);
 		ctx.closePath();
 		ctx.fill();
 
+		// Side temple & nape lock
 		ctx.beginPath();
-		ctx.ellipse(-f * 1.75, -0.1, 1.35, 2.15, f * 0.15, 0, Math.PI * 2);
+		ctx.ellipse(-f * 1.8, -0.05, 1.38, 2.2, f * 0.16, 0, Math.PI * 2);
 		ctx.fill();
 
+		// Distinct sculpted hair silhouette per caretaker
 		if (w.hairStyle === 'bun') {
 			ctx.beginPath();
-			ctx.arc(-f * 3.15, -1.05, 1.35, 0, Math.PI * 2);
+			ctx.arc(-f * 3.25, -1.05, 1.42, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.fillStyle = w.hairSheen;
+			ctx.beginPath();
+			ctx.ellipse(-f * 3.45, -1.5, 0.65, 0.42, -0.35, 0, Math.PI * 2);
 			ctx.fill();
 		} else if (w.hairStyle === 'tousled') {
 			ctx.beginPath();
-			ctx.arc(f * 0.85, -2.55, 1.15, 0, Math.PI * 2);
+			ctx.arc(f * 0.88, -2.6, 1.18, 0, Math.PI * 2);
+			ctx.arc(-f * 1.35, -2.35, 1.05, 0, Math.PI * 2);
+			ctx.fill();
+		} else {
+			ctx.beginPath();
+			ctx.ellipse(f * 0.35, -2.55, 1.7, 0.85, -f * 0.12, 0, Math.PI * 2);
 			ctx.fill();
 		}
+
+		// Subtle warm top-left skylight hair-crown sheen crescent
+		ctx.fillStyle = 'rgba(255, 248, 232, 0.18)';
+		ctx.beginPath();
+		ctx.ellipse(-0.9, -2.35, 1.35, 0.48, -0.38, 0, Math.PI * 2);
+		ctx.fill();
+
 		ctx.restore();
 
-		// Tool in hand: clearly legible folded linen cloth (vividly tinted with scrubbed pigment!) or gum eraser
+		// Tool in hand: folded linen blotting cloth WITH 3-node gravity-driven Verlet tail, or sculpted gum eraser!
 		if (a.shoveTimer === 0) {
-			ctx.save();
-			ctx.translate(pose.frontHand.x, pose.frontHand.y);
 			if (a.isMopping || w.carryingCloth) {
-				const towelScale = a.isMopping ? 1.32 : 1.18;
-				const wringSnap =
-					a.wringTimer > 0 ? Math.sin((1 - a.wringTimer / Math.max(0.05, a.wringDuration)) * Math.PI * 4) * 0.65 : 0;
-				ctx.rotate(f * 0.22 + (a.isScrubbing || a.isMopping ? Math.sin(a.scrubPhase) * 0.3 : 0) + wringSnap);
-				const rx = -4.1 * towelScale;
-				const ry = -2.6 * towelScale;
-				const rw = 8.2 * towelScale;
-				const rh = 5.2 * towelScale;
-
-				ctx.beginPath();
-				ctx.roundRect(rx, ry, rw, rh, 1.3);
-				ctx.fillStyle = a.isMopping ? '#E2DEC9' : '#F4F1E8';
-				ctx.fill();
-
-				// Bold, readable absorbed pigment swatch right across the folded linen cloth at 1x scale!
-				if (a.stainAlpha > 0.04) {
-					const sr = Math.round(a.stainR);
-					const sg = Math.round(a.stainG);
-					const sb = Math.round(a.stainB);
-					const darkR = Math.max(0, Math.round(sr * 0.68));
-					const darkG = Math.max(0, Math.round(sg * 0.68));
-					const darkB = Math.max(0, Math.round(sb * 0.68));
-
-					ctx.save();
-					ctx.clip();
-					// Rich saturated blotch covering the working 2/3 of the cloth so color reads immediately at 1x!
-					const stainGrad = ctx.createRadialGradient(
-						f * 1.0 * towelScale,
-						0.5 * towelScale,
-						0.6,
-						f * 0.4 * towelScale,
-						0.2 * towelScale,
-						5.6 * towelScale
-					);
-					stainGrad.addColorStop(0, `rgba(${sr},${sg},${sb},${Math.min(0.95, a.stainAlpha * 1.12).toFixed(3)})`);
-					stainGrad.addColorStop(0.68, `rgba(${sr},${sg},${sb},${Math.min(0.88, a.stainAlpha * 0.92).toFixed(3)})`);
-					stainGrad.addColorStop(0.92, `rgba(${darkR},${darkG},${darkB},${(a.stainAlpha * 0.68).toFixed(3)})`);
-					stainGrad.addColorStop(1, `rgba(${sr},${sg},${sb},0)`);
-					ctx.fillStyle = stainGrad;
-					ctx.fillRect(rx - 1, ry - 1, rw + 2, rh + 2);
-					ctx.restore();
-				}
-
-				// Crisp folded linen seam & outline
-				ctx.strokeStyle = 'rgba(32, 29, 24, 0.5)';
-				ctx.lineWidth = 0.7;
-				ctx.beginPath();
-				ctx.roundRect(rx, ry, rw, rh, 1.3);
-				ctx.stroke();
-				ctx.strokeStyle = 'rgba(32, 29, 24, 0.22)';
-				ctx.lineWidth = 0.55;
-				ctx.beginPath();
-				ctx.moveTo(rx + 1.2, 0);
-				ctx.lineTo(rx + rw - 1.2, 0);
-				ctx.stroke();
+				this.drawVerletBlottingCloth(ctx, a, pose, sx, sy);
 			} else {
+				ctx.save();
+				ctx.translate(pose.frontHand.x, pose.frontHand.y);
 				ctx.rotate(f * -0.4 + (a.isScrubbing ? Math.sin(a.scrubPhase) * 0.34 : 0));
-				ctx.fillStyle = '#E6CFC4';
-				ctx.strokeStyle = 'rgba(28, 25, 22, 0.48)';
-				ctx.lineWidth = 0.65;
+
+				// Sculpted pink-beige archival gum eraser with paper sleeve (no cartoon outline!)
+				const erGrad = ctx.createLinearGradient(-2.0, -3.9, 2.2, 3.9);
+				erGrad.addColorStop(0, '#F3DFD6');
+				erGrad.addColorStop(0.55, '#E4C9BC');
+				erGrad.addColorStop(1, '#B89A8D');
+				ctx.fillStyle = erGrad;
 				ctx.beginPath();
-				ctx.roundRect(-2.0, -3.9, 4.0, 7.8, 0.9);
+				ctx.roundRect(-2.0, -3.9, 4.0, 7.8, 0.85);
 				ctx.fill();
-				// Subtle absorbed pigment tint on the working tip of the miniature gum eraser
+
 				if (a.stainAlpha > 0.04) {
-					ctx.fillStyle = `rgba(${Math.round(a.stainR)},${Math.round(a.stainG)},${Math.round(a.stainB)},${(a.stainAlpha * 0.55).toFixed(3)})`;
-					ctx.fillRect(-1.85, -3.75, 3.7, 2.2);
+					ctx.fillStyle = `rgba(${Math.round(a.stainR)},${Math.round(a.stainG)},${Math.round(a.stainB)},${(a.stainAlpha * 0.58).toFixed(3)})`;
+					ctx.beginPath();
+					ctx.roundRect(-1.95, -3.85, 3.9, 2.4, 0.6);
+					ctx.fill();
 				}
-				ctx.stroke();
-				ctx.fillStyle = '#F4F1EA';
-				ctx.fillRect(-1.85, -0.7, 3.7, 3.6);
+
+				const sleeveGrad = ctx.createLinearGradient(-2.0, -0.8, 2.0, 3.0);
+				sleeveGrad.addColorStop(0, '#FAF8F2');
+				sleeveGrad.addColorStop(1, '#D2CCC0');
+				ctx.fillStyle = sleeveGrad;
+				ctx.fillRect(-2.0, -0.75, 4.0, 3.7);
+				ctx.restore();
 			}
-			ctx.restore();
 		}
 
-		// Front arm
-		ctx.strokeStyle = w.coat;
-		ctx.lineWidth = 2.25;
-		ctx.beginPath();
-		ctx.moveTo(pose.shoulder.x + f * 0.5, pose.shoulder.y + 1.1);
-		ctx.lineTo(pose.frontElbow.x, pose.frontElbow.y);
-		ctx.lineTo(pose.frontHand.x, pose.frontHand.y);
-		ctx.stroke();
-
-		ctx.strokeStyle = 'rgba(20, 19, 17, 0.24)';
-		ctx.lineWidth = 0.55;
-		ctx.stroke();
-
-		ctx.fillStyle = w.skin;
-		ctx.beginPath();
-		ctx.arc(pose.frontHand.x, pose.frontHand.y, 1.2, 0, Math.PI * 2);
-		ctx.fill();
+		// Front arm (tapered upper sleeve -> elbow -> tapered cuff, directional skylight shading)
+		this.drawTaperedLimb(
+			ctx,
+			pose.shoulder.x + f * 0.5,
+			pose.shoulder.y + 1.1,
+			pose.frontElbow.x,
+			pose.frontElbow.y,
+			1.34,
+			1.02,
+			w.coatLight,
+			w.coat,
+			w.coatShade
+		);
+		this.drawTaperedLimb(
+			ctx,
+			pose.frontElbow.x,
+			pose.frontElbow.y,
+			pose.frontHand.x,
+			pose.frontHand.y,
+			1.0,
+			0.78,
+			w.coatLight,
+			w.coat,
+			w.coatShade
+		);
+		this.drawSculptedHand(ctx, pose.frontHand.x, pose.frontHand.y, w.skinLight, w.skinShade);
 
 		ctx.restore();
 	}
 
-	private drawShoe(ctx: CanvasRenderingContext2D, x: number, y: number, facing: -1 | 1, color: string): void {
-		ctx.fillStyle = color;
+	/**
+	 * Render the folded, pigment-stained archival linen blotting cloth WITH its gravity-driven
+	 * 3-node Verlet hanging corner/tail trailing behind movement, lifting during drops, and
+	 * whipping crisply when wrung!
+	 */
+	private drawVerletBlottingCloth(
+		ctx: CanvasRenderingContext2D,
+		a: CaretakerAgent,
+		pose: ArticulatedPose,
+		sx: number,
+		sy: number
+	): void {
+		const f = a.facing;
+		const s = a.scale;
+		const towelScale = a.isMopping ? 1.3 : 1.16;
+
+		// 1. Gravity-driven 3-node Verlet hanging cloth corner/tail in local scaled coordinates
+		const n0 = a.clothTail[0];
+		const n1 = a.clothTail[1];
+		const n2 = a.clothTail[2];
+
+		const p0x = (n0.x - a.x) / s;
+		const p0y = (n0.y - a.y) / s;
+		const p1x = (n1.x - a.x) / s;
+		const p1y = (n1.y - a.y) / s;
+		const p2x = (n2.x - a.x) / s;
+		const p2y = (n2.y - a.y) / s;
+
+		// Build a soft tapered linen ribbon along the 3 Verlet nodes
+		const dx01 = p1x - p0x;
+		const dy01 = p1y - p0y;
+		const len01 = Math.hypot(dx01, dy01) || 1;
+		const perp0x = -dy01 / len01;
+		const perp0y = dx01 / len01;
+
+		const dx12 = p2x - p1x;
+		const dy12 = p2y - p1y;
+		const len12 = Math.hypot(dx12, dy12) || 1;
+		const perp1x = -dy12 / len12;
+		const perp1y = dx12 / len12;
+
+		const w0 = 2.6 * towelScale;
+		const w1 = 2.0 * towelScale;
+		const w2 = 1.15 * towelScale;
+
+		const tailGrad = ctx.createLinearGradient(p0x - 2, p0y - 1, p2x + 2, p2y + 2);
+		tailGrad.addColorStop(0, a.isMopping ? '#E5E0CE' : '#F3EFE4');
+		tailGrad.addColorStop(1, a.isMopping ? '#BFB7A2' : '#D5CEBD');
+
+		ctx.save();
 		ctx.beginPath();
-		ctx.ellipse(x + facing * 0.9, y - 0.5, 2.05, 1.05, 0, 0, Math.PI * 2);
+		ctx.moveTo(p0x + perp0x * w0, p0y + perp0y * w0);
+		ctx.quadraticCurveTo(p1x + perp1x * w1, p1y + perp1y * w1, p2x + perp1x * w2, p2y + perp1y * w2);
+		ctx.quadraticCurveTo(p2x + (dx12 / len12) * 1.1, p2y + (dy12 / len12) * 1.1, p2x - perp1x * w2, p2y - perp1y * w2);
+		ctx.quadraticCurveTo(p1x - perp1x * w1, p1y - perp1y * w1, p0x - perp0x * w0, p0y - perp0y * w0);
+		ctx.closePath();
+		ctx.fillStyle = tailGrad;
 		ctx.fill();
+
+		// Carry vivid absorbed mineral pigment down into the hanging damp Verlet tail!
+		if (a.stainAlpha > 0.04) {
+			ctx.save();
+			ctx.clip();
+			const sr = Math.round(a.stainR);
+			const sg = Math.round(a.stainG);
+			const sb = Math.round(a.stainB);
+			const tailStain = ctx.createLinearGradient(p0x, p0y, p2x, p2y);
+			tailStain.addColorStop(0, `rgba(${sr},${sg},${sb},${Math.min(0.88, a.stainAlpha * 0.85).toFixed(3)})`);
+			tailStain.addColorStop(1, `rgba(${Math.round(sr * 0.72)},${Math.round(sg * 0.72)},${Math.round(sb * 0.72)},${(a.stainAlpha * 0.62).toFixed(3)})`);
+			ctx.fillStyle = tailStain;
+			ctx.fill();
+			ctx.restore();
+		}
+		ctx.restore();
+
+		// 2. Main folded linen pad gripped in frontHand (warm skylight shaded, zero heavy cartoon outline)
+		ctx.save();
+		ctx.translate(pose.frontHand.x, pose.frontHand.y);
+		const wringSnap =
+			a.wringTimer > 0
+				? Math.sin((1 - a.wringTimer / Math.max(0.05, a.wringDuration)) * Math.PI * 4) * 0.65
+				: 0;
+		ctx.rotate(f * 0.22 + (a.isScrubbing || a.isMopping ? Math.sin(a.scrubPhase) * 0.3 : 0) + wringSnap);
+
+		const rx = -3.9 * towelScale;
+		const ry = -2.4 * towelScale;
+		const rw = 7.8 * towelScale;
+		const rh = 4.9 * towelScale;
+
+		const clothGrad = ctx.createLinearGradient(rx, ry, rx + rw, ry + rh);
+		clothGrad.addColorStop(0, a.isMopping ? '#EFECE0' : '#FAF8F1');
+		clothGrad.addColorStop(0.55, a.isMopping ? '#E1DCC8' : '#EFEBE0');
+		clothGrad.addColorStop(1, a.isMopping ? '#BFB7A0' : '#CEC7B6');
+
+		ctx.beginPath();
+		ctx.roundRect(rx, ry, rw, rh, 1.35);
+		ctx.fillStyle = clothGrad;
+		ctx.fill();
+
+		// Saturated absorbed pigment blotch across the working face of the cloth
+		if (a.stainAlpha > 0.04) {
+			const sr = Math.round(a.stainR);
+			const sg = Math.round(a.stainG);
+			const sb = Math.round(a.stainB);
+			const darkR = Math.max(0, Math.round(sr * 0.68));
+			const darkG = Math.max(0, Math.round(sg * 0.68));
+			const darkB = Math.max(0, Math.round(sb * 0.68));
+
+			ctx.save();
+			ctx.clip();
+			const stainGrad = ctx.createRadialGradient(
+				f * 1.0 * towelScale,
+				0.5 * towelScale,
+				0.5,
+				f * 0.4 * towelScale,
+				0.2 * towelScale,
+				5.4 * towelScale
+			);
+			stainGrad.addColorStop(0, `rgba(${sr},${sg},${sb},${Math.min(0.95, a.stainAlpha * 1.12).toFixed(3)})`);
+			stainGrad.addColorStop(0.68, `rgba(${sr},${sg},${sb},${Math.min(0.88, a.stainAlpha * 0.92).toFixed(3)})`);
+			stainGrad.addColorStop(0.92, `rgba(${darkR},${darkG},${darkB},${(a.stainAlpha * 0.68).toFixed(3)})`);
+			stainGrad.addColorStop(1, `rgba(${sr},${sg},${sb},0)`);
+			ctx.fillStyle = stainGrad;
+			ctx.fillRect(rx - 1, ry - 1, rw + 2, rh + 2);
+			ctx.restore();
+		}
+
+		// Subtle folded linen fabric crease (interior depth only, no dark cartoon outline)
+		ctx.fillStyle = 'rgba(38, 32, 24, 0.16)';
+		ctx.fillRect(rx + 0.9, -0.25, rw - 1.8, 0.55);
+
+		ctx.restore();
+		void sx;
+		void sy;
+	}
+
+	private drawSculptedHand(
+		ctx: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		lightColor: string,
+		shadeColor: string
+	): void {
+		const grad = ctx.createRadialGradient(x - 0.35, y - 0.4, 0.15, x, y, 1.35);
+		grad.addColorStop(0, lightColor);
+		grad.addColorStop(1, shadeColor);
+		ctx.fillStyle = grad;
+		ctx.beginPath();
+		ctx.arc(x, y, 1.12, 0, Math.PI * 2);
+		ctx.fill();
+	}
+
+	/**
+	 * Sculpted miniature leather shoe with distinct heel, arch cutout, vamp slope, toe box,
+	 * and top-left museum skylight leather highlight.
+	 */
+	private drawSculptedShoe(
+		ctx: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		facing: -1 | 1,
+		angle: number,
+		baseColor: string,
+		sheenColor: string
+	): void {
+		ctx.save();
+		ctx.translate(x, y);
+		ctx.rotate(angle);
+		if (facing < 0) ctx.scale(-1, 1);
+
+		const grad = ctx.createLinearGradient(-1.2, -1.7, 2.6, 0.2);
+		grad.addColorStop(0, sheenColor);
+		grad.addColorStop(0.55, baseColor);
+		grad.addColorStop(1, '#0E0D0C');
+
+		// Sculpted shoe silhouette (heel -> arch -> ball -> rounded toe box -> vamp -> ankle collar)
+		ctx.fillStyle = grad;
+		ctx.beginPath();
+		ctx.moveTo(-1.35, -1.25);
+		ctx.lineTo(-1.35, 0);
+		ctx.lineTo(-0.35, 0);
+		ctx.quadraticCurveTo(0.2, -0.32, 0.75, 0);
+		ctx.lineTo(2.45, 0);
+		ctx.quadraticCurveTo(3.05, -0.1, 2.95, -0.68);
+		ctx.quadraticCurveTo(2.65, -1.35, 1.35, -1.45);
+		ctx.lineTo(0.45, -1.75);
+		ctx.lineTo(-0.95, -1.65);
+		ctx.closePath();
+		ctx.fill();
+
+		// Delicate top-left skylight sheen on leather toe vamp
+		ctx.fillStyle = 'rgba(255, 248, 232, 0.22)';
+		ctx.beginPath();
+		ctx.ellipse(1.55, -0.95, 0.75, 0.24, 0.18, 0, Math.PI * 2);
+		ctx.fill();
+
+		ctx.restore();
 	}
 }

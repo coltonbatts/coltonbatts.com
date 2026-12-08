@@ -26,6 +26,8 @@ export class TactileFoleyEngine {
 	private lastDripAt = 0;
 	private lastTrickleAt = 0;
 	private lastSmudgeAt = 0;
+	private lastFootstepAt = 0;
+	private lastLandingAt = 0;
 
 	public isMuted(): boolean {
 		return this.muted;
@@ -559,6 +561,82 @@ export class TactileFoleyEngine {
 		const t = ctx.currentTime;
 		const amp = Math.min(0.85, Math.max(0.18, intensity));
 		this.triggerNoiseBurst(ctx, t, 760 + Math.random() * 420, 1.55, amp * 0.075, 0.088);
+	}
+
+	/** Delicate miniature leather-sole micro-tap synced to caretaker foot-plants */
+	public playFootstep(material: 'photo_frame' | 'paper_seam' | 'floor'): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastFootstepAt < 76) return;
+		this.lastFootstepAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+
+		if (material === 'photo_frame') {
+			// Subtle coated archival-print rim tap
+			this.triggerNoiseBurst(ctx, t, 2350 + Math.random() * 520, 2.5, 0.032, 0.022);
+			return;
+		}
+
+		if (material === 'paper_seam') {
+			// Ultra-dry heavy rag-paper edge micro-step
+			this.triggerNoiseBurst(ctx, t, 1520 + Math.random() * 420, 2.0, 0.026, 0.025);
+			return;
+		}
+
+		// 'floor' — muted solid gallery-floor miniature leather-sole tap
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		const base = 290 + Math.random() * 65;
+		osc.type = 'sine';
+		osc.frequency.setValueAtTime(base, t);
+		osc.frequency.exponentialRampToValueAtTime(125, t + 0.026);
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.036, t + 0.0025);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.034);
+
+		this.triggerNoiseBurst(ctx, t, 1120 + Math.random() * 320, 1.8, 0.024, 0.024);
+	}
+
+	/** Soft cushioned miniature boot landing tap after a gravity drop from a ledge */
+	public playLandingThud(impactSpeed: number): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastLandingAt < 92) return;
+		this.lastLandingAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const intensity = Math.min(1, Math.max(0.16, (impactSpeed - 130) / 560));
+
+		// Cushioned warm leather-boot landing thump
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		const startFreq = 225 + intensity * 45 + Math.random() * 25;
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(startFreq, t);
+		osc.frequency.exponentialRampToValueAtTime(76, t + 0.048);
+
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.055 + intensity * 0.068, t + 0.003);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.054);
+
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.058);
+
+		// Soft leather scuff transient on impact
+		this.triggerNoiseBurst(ctx, t + 0.002, 1180 + Math.random() * 340, 1.7, 0.035 + intensity * 0.038, 0.038);
 	}
 
 	public destroy(): void {

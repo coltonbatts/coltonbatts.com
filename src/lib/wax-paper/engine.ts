@@ -8,6 +8,8 @@ export interface WaxStick {
 	readonly band: string;
 	readonly isEraser?: boolean;
 	readonly isLight?: boolean;
+	/** Mineral flocculation / granulation propensity [0..1] (high = heavy mineral grain in valleys, low = smooth dye glaze) */
+	readonly granulation?: number;
 }
 
 export const WAX_STICKS: readonly WaxStick[] = [
@@ -19,6 +21,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#E36155',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.12,
 	},
 	{
 		id: 'yellow-ochre',
@@ -28,6 +31,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#EBBA5E',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.18,
 	},
 	{
 		id: 'verdigris',
@@ -37,6 +41,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#63A18C',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.82,
 	},
 	{
 		id: 'prussian-cobalt',
@@ -46,6 +51,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#5480B5',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.88,
 	},
 	{
 		id: 'cotton-candy',
@@ -55,6 +61,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#C77CC2',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.10,
 	},
 	{
 		id: 'burnt-umber',
@@ -64,6 +71,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#9F6D52',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.86,
 	},
 	{
 		id: 'lamp-charcoal',
@@ -73,6 +81,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		highlight: '#4D4B47',
 		wrapper: '#ECE7DD',
 		band: '#221E1D',
+		granulation: 0.92,
 	},
 	{
 		id: 'chalk-white',
@@ -83,6 +92,7 @@ export const WAX_STICKS: readonly WaxStick[] = [
 		wrapper: '#DFD8CA',
 		band: '#4C4943',
 		isLight: true,
+		granulation: 0.24,
 	},
 	{
 		id: 'gum-eraser',
@@ -207,6 +217,7 @@ export interface RawPigmentStroke {
 	pigment: string;
 	rgb: RGB;
 	isLight: boolean;
+	granulation: number;
 	points: ReadonlyArray<{ dx: number; y: number; weight: number }>;
 	minY: number;
 	maxY: number;
@@ -364,10 +375,63 @@ export class WaxPaperEngine {
 				pigment: stick.pigment,
 				rgb,
 				isLight: Boolean(stick.isLight),
+				granulation: stick.granulation ?? 0.25,
 				points: s.points,
 				minY: s.minY,
 				maxY: s.maxY,
 			});
+		}
+		return out;
+	}
+
+	/**
+	 * Sample local hydrophobic wax crayon deposit density [0..1] near (pageX, pageY).
+	 * Used by WaterSpillEngine so optical micro-beads only form on hydrophobic wax ridges
+	 * (or mounted satin photographs) and never on bare uncoated cotton-rag paper.
+	 */
+	public sampleWaxDensity(pageX: number, pageY: number, radiusPx = 11): number {
+		if (this.strokes.length === 0) return 0;
+		const cx = this.getCenterX();
+		const r2 = radiusPx * radiusPx;
+		let accum = 0;
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (!stick || stick.isEraser || s.points.length === 0) continue;
+			if (s.maxY < pageY - radiusPx || s.minY > pageY + radiusPx) continue;
+			const step = s.points.length > 60 ? 2 : 1;
+			for (let i = 0; i < s.points.length; i += step) {
+				const pt = s.points[i];
+				const dx = cx + pt.dx - pageX;
+				const dy = pt.y - pageY;
+				const d2 = dx * dx + dy * dy;
+				if (d2 <= r2) {
+					const falloff = 1 - Math.sqrt(d2) / radiusPx;
+					accum += pt.weight * falloff;
+					if (accum >= 1.25) return 1;
+				}
+			}
+		}
+		return Math.min(1, accum);
+	}
+
+	/**
+	 * Sample representative thick wax-ridge anchor positions (in document coordinates)
+	 * so WaterSpillEngine can seed tiny hydrophobic optical micro-beads strictly on wax ridges.
+	 */
+	public getWaxRidgeSamples(maxSamples = 24): Array<{ x: number; y: number; weight: number }> {
+		if (this.strokes.length === 0) return [];
+		const cx = this.getCenterX();
+		const out: Array<{ x: number; y: number; weight: number }> = [];
+		for (const s of this.strokes) {
+			const stick = this.sticksById.get(s.stickId);
+			if (!stick || stick.isEraser || s.points.length === 0) continue;
+			const stride = Math.max(3, Math.floor(s.points.length / 5));
+			for (let i = 0; i < s.points.length; i += stride) {
+				const pt = s.points[i];
+				if (pt.weight < 0.56) continue;
+				out.push({ x: cx + pt.dx, y: pt.y, weight: pt.weight });
+				if (out.length >= maxSamples) return out;
+			}
 		}
 		return out;
 	}
@@ -608,18 +672,41 @@ export class WaxPaperEngine {
 	}
 
 	/**
-	 * Stamp a crisp dried watercolor teardrop bead left behind by a hasty Wave 1 helper,
-	 * giving the Wave 2 detail-inspector a real visible drop to spot and polish off!
+	 * Stamp an asymmetric, paper-tooth-warped capillary meniscus residue pool left behind
+	 * by a hasty Wave 1 helper, giving the Wave 2 detail-inspector a real mark to polish off
+	 * (zero vector-outlined symmetrical teardrops!).
 	 */
 	public stampPooledBeadResidue(pageX: number, pageY: number, pigmentHex: string): void {
 		this.syncStageDimensions();
 		const rgb = hexToRgb(pigmentHex);
-		const radius = 6.2;
-		const minTile = Math.max(0, Math.floor((pageY - radius - 6) / TILE_HEIGHT));
-		const maxTile = Math.max(0, Math.floor((pageY + radius + 6) / TILE_HEIGHT));
-		const darkR = Math.max(0, Math.round(rgb.r * 0.6));
-		const darkG = Math.max(0, Math.round(rgb.g * 0.6));
-		const darkB = Math.max(0, Math.round(rgb.b * 0.6));
+		const radius = 5.6;
+		const minTile = Math.max(0, Math.floor((pageY - radius - 7) / TILE_HEIGHT));
+		const maxTile = Math.max(0, Math.floor((pageY + radius + 7) / TILE_HEIGHT));
+		const darkR = Math.max(0, Math.round(rgb.r * 0.62));
+		const darkG = Math.max(0, Math.round(rgb.g * 0.62));
+		const darkB = Math.max(0, Math.round(rgb.b * 0.62));
+
+		const lobes = 16;
+		const pA = this.caretakerRng() * Math.PI * 2;
+		const pB = this.caretakerRng() * Math.PI * 2;
+		const relPts: Array<{ x: number; y: number; tooth: number }> = [];
+		for (let i = 0; i < lobes; i++) {
+			const theta = (i / lobes) * Math.PI * 2;
+			const cT = Math.cos(theta);
+			const sT = Math.sin(theta);
+			const wx = pageX + cT * radius;
+			const wy = pageY + sT * radius;
+			const tooth = this.sampleTooth(wx, wy);
+			// Gravity-weighted bottom fullness + paper-fiber micro-wicking
+			const sag = sT > 0 ? 1 + sT * 0.24 : 1 - Math.abs(sT) * 0.08;
+			const fiberWick =
+				0.78 +
+				Math.sin(theta * 2 + pA) * 0.14 +
+				Math.cos(theta * 3 - pB) * 0.1 +
+				(0.5 - tooth) * 0.34;
+			const rLocal = Math.max(radius * 0.48, Math.min(radius * 1.32, radius * sag * fiberWick));
+			relPts.push({ x: cT * rLocal * 0.94, y: sT * rLocal * 1.06, tooth });
+		}
 
 		for (let t = minTile; t <= maxTile; t++) {
 			const tile = this.getOrCreateTile(t);
@@ -627,31 +714,38 @@ export class WaxPaperEngine {
 			const top = t * TILE_HEIGHT;
 			const ctx = tile.ctx;
 			const ly = pageY - top;
-			const rx = radius * 0.88;
-			const ry = radius * 1.12;
 			ctx.save();
 			ctx.translate(pageX, ly);
-			const traceDrop = () => {
-				ctx.beginPath();
-				ctx.moveTo(0, -ry * 1.18);
-				ctx.bezierCurveTo(rx * 0.44, -ry * 0.52, rx * 1.16, ry * 0.14, rx * 0.92, ry * 0.66);
-				ctx.bezierCurveTo(rx * 0.68, ry * 1.04, -rx * 0.68, ry * 1.04, -rx * 0.92, ry * 0.66);
-				ctx.bezierCurveTo(-rx * 1.16, ry * 0.14, -rx * 0.44, -ry * 0.52, 0, -ry * 1.18);
-				ctx.closePath();
-			};
-			const grad = ctx.createRadialGradient(0, -ry * 0.2, 0.8, 0, ry * 0.22, ry * 1.04);
-			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.46)`);
-			grad.addColorStop(0.65, `rgba(${rgb.r},${rgb.g},${rgb.b},0.72)`);
-			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0.84)`);
-			traceDrop();
+
+			ctx.beginPath();
+			const last = relPts[relPts.length - 1];
+			const first = relPts[0];
+			ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+			for (let i = 0; i < relPts.length; i++) {
+				const curr = relPts[i];
+				const next = relPts[(i + 1) % relPts.length];
+				ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+			}
+			ctx.closePath();
+
+			const grad = ctx.createRadialGradient(-radius * 0.15, -radius * 0.25, 0.7, 0, radius * 0.28, radius * 1.25);
+			grad.addColorStop(0, `rgba(${rgb.r},${rgb.g},${rgb.b},0.34)`);
+			grad.addColorStop(0.62, `rgba(${rgb.r},${rgb.g},${rgb.b},0.62)`);
+			grad.addColorStop(1, `rgba(${darkR},${darkG},${darkB},0.74)`);
 			ctx.fillStyle = grad;
 			ctx.fill();
 
-			// Crisp capillary pigment tide-rim all around the dried teardrop
-			traceDrop();
-			ctx.strokeStyle = `rgba(${darkR},${darkG},${darkB},0.74)`;
-			ctx.lineWidth = 1.05;
-			ctx.stroke();
+			// Broken, tooth-modulated capillary pigment rim (never a uniform vector outline)
+			for (let i = 0; i < relPts.length; i++) {
+				const pt = relPts[i];
+				if (pt.tooth > 0.66) continue;
+				const edgeAlpha = (0.3 + (0.66 - pt.tooth) * 0.75) * (pt.y > 0 ? 1.15 : 0.78);
+				const spotR = 0.7 + (0.66 - pt.tooth) * 1.15;
+				ctx.fillStyle = `rgba(${darkR},${darkG},${darkB},${Math.min(0.76, edgeAlpha).toFixed(3)})`;
+				ctx.beginPath();
+				ctx.arc(pt.x * 0.96, pt.y * 0.96, spotR, 0, Math.PI * 2);
+				ctx.fill();
+			}
 			ctx.restore();
 		}
 	}

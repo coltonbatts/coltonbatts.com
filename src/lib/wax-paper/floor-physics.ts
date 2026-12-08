@@ -16,6 +16,17 @@ export interface DropOrigin {
 	angVel?: number;
 }
 
+export interface FloorObstacle {
+	id: string;
+	x: number;
+	y: number;
+	halfW: number;
+	halfH: number;
+	vx: number;
+	vy: number;
+	isMoving: boolean;
+}
+
 export interface CrayonFloorOptions {
 	container: HTMLElement;
 	specs: ReadonlyArray<FloorCrayonSpec>;
@@ -191,6 +202,42 @@ export class CrayonFloorPhysics {
 
 	public getDroppedCount(): number {
 		return this.bodies.size;
+	}
+
+	/** Live viewport-relative Y coordinate of the floor plane where dropped crayons rest */
+	public getFloorY(): number {
+		return Math.max(120, window.innerHeight - this.floorBottomInset);
+	}
+
+	/**
+	 * Live client-space obstacle bounds for resting, sliding, or bouncing floor crayons
+	 * so grounded caretakers can physically step/hop cleanly over them or evade rolling sticks.
+	 */
+	public getFloorObstacles(): ReadonlyArray<FloorObstacle> {
+		if (this.bodies.size === 0) return [];
+		const out: FloorObstacle[] = [];
+		for (const b of this.bodies.values()) {
+			if (b.state !== 'active') continue;
+			const halfL = b.length * 0.5;
+			const halfR = b.width * 0.5;
+			const absSin = Math.abs(Math.sin(b.angle));
+			const absCos = Math.abs(Math.cos(b.angle));
+			const halfW = halfL * absSin + halfR;
+			const halfH = halfL * absCos + halfR;
+			const speed = Math.hypot(b.vx, b.vy);
+			const isMoving = !b.sleeping && (speed > 18 || Math.abs(b.angVel) > 0.35);
+			out.push({
+				id: b.id,
+				x: b.x,
+				y: b.y,
+				halfW,
+				halfH,
+				vx: b.vx,
+				vy: b.vy,
+				isMoving,
+			});
+		}
+		return out;
 	}
 
 	/**
@@ -484,10 +531,6 @@ export class CrayonFloorPhysics {
 		const width = this.isMobileFn() ? 15.5 : 21;
 		const aspect = spec.photoHeight / Math.max(1, spec.photoWidth);
 		return { width, length: Math.round(width * aspect) };
-	}
-
-	private getFloorY(): number {
-		return Math.max(120, window.innerHeight - this.floorBottomInset);
 	}
 
 	private getLowestY(b: FloorBody): number {

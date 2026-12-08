@@ -4,12 +4,6 @@ import studioWaxSleeve from '../assets/wax/studio-wax-sleeve.webp';
 import studioOldNail from '../assets/wax/studio-old-nail.webp';
 import studioOldNailHead from '../assets/wax/studio-old-nail-head.webp';
 import studioWaterPour from '../assets/wax/studio-water-pour.webp';
-import studioWaterWave from '../assets/wax/studio-water-wave.webp';
-import studioWaterSplash from '../assets/wax/studio-water-splash.webp';
-import studioWaterDrop1 from '../assets/wax/studio-water-drop-1.webp';
-import studioWaterDrop2 from '../assets/wax/studio-water-drop-2.webp';
-import studioWaterDrop3 from '../assets/wax/studio-water-drop-3.webp';
-import studioWaterDrop4 from '../assets/wax/studio-water-drop-4.webp';
 import stickSafelightRed from '../assets/wax/stick-safelight-red.webp';
 import stickYellowOchre from '../assets/wax/stick-yellow-ochre.webp';
 import stickVerdigris from '../assets/wax/stick-verdigris.webp';
@@ -50,20 +44,12 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 <!-- Full-document wax canvas layer (z: 2 — over mounted photography, beneath typography) -->
 <div class="wax-stage" data-wax-stage aria-hidden="true"></div>
 
-<!-- Whole-Sheet Wet-Paper Soak & 3D Cockle Wrinkle Overlays (multiply troughs + real studio water plates; 0% idle CPU) -->
+<!-- Whole-Sheet Wet-Paper Soak & 3D Cockle Wrinkle Overlays (multiply shade + screen skylight sheen; 0% idle CPU) -->
 <canvas class="wax-water-shade" data-wax-water-shade hidden aria-hidden="true"></canvas>
 <canvas
 	class="wax-water-sheen"
 	data-wax-water-sheen
 	data-water-pour={studioWaterPour.src}
-	data-water-wave={studioWaterWave.src}
-	data-water-splash={studioWaterSplash.src}
-	data-water-drops={JSON.stringify([
-		studioWaterDrop1.src,
-		studioWaterDrop2.src,
-		studioWaterDrop3.src,
-		studioWaterDrop4.src,
-	])}
 	hidden
 	aria-hidden="true"
 ></canvas>
@@ -379,6 +365,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		height: 100%;
 		z-index: 5;
 		pointer-events: none;
+		mix-blend-mode: screen;
 	}
 
 	.wax-water-shade[hidden],
@@ -1565,15 +1552,6 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 
 		const waterAssetUrls = {
 			pour: waterSheenCanvas.dataset.waterPour || '',
-			wave: waterSheenCanvas.dataset.waterWave || '',
-			splash: waterSheenCanvas.dataset.waterSplash || '',
-			drops: (() => {
-				try {
-					return JSON.parse(waterSheenCanvas.dataset.waterDrops || '[]') as string[];
-				} catch {
-					return [];
-				}
-			})(),
 		};
 
 		const waterEngine = new WaterSpillEngine(
@@ -1614,6 +1592,10 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 		});
 
 		waterEngine.setBeadPigmentProbe((pageX, pageY, vy) => pigmentMelt?.probePigmentAt(pageX, pageY, vy) ?? null);
+		waterEngine.setWaxSurfaceProbe({
+			sampleDensity: (pageX, pageY) => engine.sampleWaxDensity(pageX, pageY),
+			getRidgeSamples: (maxSamples) => engine.getWaxRidgeSamples(maxSamples),
+		});
 		waterEngine.setOnMopArea((pageX, pageY, radiusPx) => pigmentMelt?.notifyMoppedArea(pageX, pageY, radiusPx));
 
 		// Quietly preload the studio clear-water plates on Wash hover/focus or after initial settle
@@ -1627,6 +1609,7 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 			typeEngine,
 			waterEngine,
 			pigmentMelt,
+			floorPhysics,
 			reducedMotion: reducedMql.matches,
 			callbacks: {
 				onPrintLift(lifting) {
@@ -1637,6 +1620,12 @@ const stickOrganicPose: ReadonlyArray<{ rot: number; dy: number }> = [
 				},
 				onMopTick() {
 					foley.playWetMop();
+				},
+				onFootstep(material) {
+					foley.playFootstep(material);
+				},
+				onLandingThud(impactSpeed) {
+					foley.playLandingThud(impactSpeed);
 				},
 			},
 		});
