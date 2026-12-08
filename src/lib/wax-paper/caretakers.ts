@@ -2972,8 +2972,9 @@ export class GalleryCaretakers {
 			return this.stepLadderState(a, targetX, targetY, dt, moveSpeed, allowReachWork);
 		}
 
-		// Safety failsafe: if a single waypoint takes > 4.6s (or > 5.8s for return), route directly via wall_transit
-		const maxWaypointSec = allowReachWork ? 4.6 : 5.8;
+		// Safety failsafe: only trigger emergency wall_transit if genuinely stuck for > 9.0s
+		// (long multi-stage ladder + floor-walk + ladder routes naturally take 5–7s!)
+		const maxWaypointSec = allowReachWork ? 9.0 : 10.5;
 		if (a.waypointTimer > maxWaypointSec && !(a.locoState === 'wall_transit' && a.transitPlan && !a.transitPlan.allowLedgeSnap)) {
 			if (a.rappelRig) {
 				this.releaseRappelRig(a);
@@ -3354,6 +3355,22 @@ export class GalleryCaretakers {
 			this.startLadderClimb(a, currentLedge, targetX, targetY - 18, 'mid_wall_work', null);
 			return false;
 		}
+
+		// Target is roughly level vertically with currentLedge but horizontally past its edge:
+		// drop/rappel down to a wider ledge below (e.g. viewport floor) instead of floating laterally!
+		const widerBelow = this.worldGravity.findLedgeBelow(alignX, currentLedge.y + 8, 700, currentLedge.id);
+		if (widerBelow) {
+			const dropDy = widerBelow.y - currentLedge.y;
+			if (dropDy > RAPPEL_DROP_THRESHOLD) {
+				const anchor = this.worldGravity.findBestRappelAnchor(alignX, currentLedge.y, currentLedge);
+				this.startRappel(a, anchor, 'descend_to_ledge', widerBelow.id, alignX);
+			} else {
+				const landX = Math.max(widerBelow.left + 10, Math.min(widerBelow.right - 10, alignX));
+				this.initiateBallisticJump(a, landX, widerBelow.y, widerBelow.id, currentLedge.id, 0.068, 8);
+			}
+			return false;
+		}
+
 		this.planVerticalTransit(
 			a,
 			allowReachWork ? targetX - a.facing * 9 : targetX,
