@@ -31,6 +31,9 @@ export class TactileFoleyEngine {
 	private lastPitonAt = 0;
 	private lastRopeZipAt = 0;
 	private lastRopeWhipAt = 0;
+	private lastLadderPlantAt = 0;
+	private lastLadderCreakAt = 0;
+	private lastLadderFoldAt = 0;
 
 	public isMuted(): boolean {
 		return this.muted;
@@ -722,6 +725,97 @@ export class TactileFoleyEngine {
 		filter.connect(gain);
 		gain.connect(this.masterGain);
 		src.start(t, Math.random() * 0.8, 0.14);
+	}
+
+	/** Warm, tiny hollow wooden tap when rubber ladder feet plant on a ledge/floor */
+	public playLadderPlant(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastLadderPlantAt < 95) return;
+		this.lastLadderPlantAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		// Hollow oiled beechwood resonant knock
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		const f0 = 335 + Math.random() * 55;
+		osc.type = 'triangle';
+		osc.frequency.setValueAtTime(f0, t);
+		osc.frequency.exponentialRampToValueAtTime(138, t + 0.044);
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.068, t + 0.003);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.048);
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.052);
+
+		// Subtle rubber-foot contact thud + crisp wood transient
+		this.triggerNoiseBurst(ctx, t, 960 + Math.random() * 240, 2.2, 0.042, 0.032);
+	}
+
+	/** Whisper-quiet dry beechwood rung creak synced to climbing steps */
+	public playLadderCreak(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastLadderCreakAt < 115) return;
+		this.lastLadderCreakAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const g = ctx.createGain();
+		const base = 580 + Math.random() * 140;
+		osc.type = 'sine';
+		osc.frequency.setValueAtTime(base, t);
+		osc.frequency.exponentialRampToValueAtTime(base * 0.78, t + 0.042);
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.linearRampToValueAtTime(0.022, t + 0.008);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + 0.046);
+		osc.connect(g);
+		g.connect(this.masterGain);
+		osc.start(t);
+		osc.stop(t + 0.05);
+
+		this.triggerNoiseBurst(ctx, t, 1420 + Math.random() * 340, 3.0, 0.018, 0.028);
+	}
+
+	/** Crisp subtle wooden clack when folding the ladder back onto the shoulder */
+	public playLadderFold(): void {
+		if (this.muted) return;
+		const nowMs = performance.now();
+		if (nowMs - this.lastLadderFoldAt < 110) return;
+		this.lastLadderFoldAt = nowMs;
+
+		const ctx = this.getReadyContext();
+		if (!ctx || !this.masterGain) return;
+
+		const t = ctx.currentTime;
+		// Twin micro-staggered hollow beechwood rail clacks
+		const offsets = [0, 0.026];
+		for (let i = 0; i < offsets.length; i++) {
+			const at = t + offsets[i];
+			const osc = ctx.createOscillator();
+			const g = ctx.createGain();
+			const freq = (i === 0 ? 480 : 560) + Math.random() * 60;
+			osc.type = 'triangle';
+			osc.frequency.setValueAtTime(freq, at);
+			osc.frequency.exponentialRampToValueAtTime(freq * 0.56, at + 0.028);
+			g.gain.setValueAtTime(0.0001, at);
+			g.gain.linearRampToValueAtTime(i === 0 ? 0.048 : 0.058, at + 0.002);
+			g.gain.exponentialRampToValueAtTime(0.0001, at + 0.032);
+			osc.connect(g);
+			g.connect(this.masterGain);
+			osc.start(at);
+			osc.stop(at + 0.036);
+		}
+
+		this.triggerNoiseBurst(ctx, t + 0.018, 1780 + Math.random() * 320, 2.5, 0.034, 0.024);
 	}
 
 	public destroy(): void {

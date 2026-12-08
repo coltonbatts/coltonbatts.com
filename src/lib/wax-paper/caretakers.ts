@@ -9,6 +9,13 @@ import {
 	renderRappelRig,
 } from './rappel-rig';
 import {
+	LADDER_MAX_LENGTH,
+	LADDER_RUNG_SPACING,
+	LadderRig,
+	drawCarriedLadder,
+	renderLadderRig,
+} from './ladder-rig';
+import {
 	WorldGravityGeometry,
 	type WorldAnchor,
 	type WorldLedge,
@@ -89,6 +96,9 @@ export interface CaretakerCallbacks {
 	onPitonClip?: () => void;
 	onRopeZip?: (speed01: number) => void;
 	onRopeWhip?: () => void;
+	onLadderPlant?: () => void;
+	onLadderCreak?: () => void;
+	onLadderFold?: () => void;
 	onComplete?: () => void;
 }
 
@@ -182,9 +192,11 @@ type LocomotionState =
 	| 'airborne'
 	| 'ledge_working'
 	| 'rappelling'
+	| 'climbing_ladder'
 	| 'wall_transit';
 
 type RappelMode = 'descend_to_ledge' | 'mid_wall_work' | 'ascend_to_anchor';
+type LadderMode = 'climb_to_ledge' | 'mid_wall_work' | 'climb_down';
 
 type VerticalTransitDirection = 'down' | 'up' | 'lateral';
 
@@ -348,6 +360,16 @@ interface CaretakerAgent {
 	rappelTimer: number;
 	rappelStepPhase: number;
 
+	// Phase 4 Portable Archival Wooden Studio Ladder State
+	ladderRig: LadderRig | null;
+	ladderMode: LadderMode | null;
+	ladderTargetLedgeId: string | null;
+	ladderHeightFrac: number;
+	ladderClimbPhase: number;
+	ladderLastRungStep: number;
+	ladderTimer: number;
+	ladderCarryTimer: number;
+
 	// Gravity-driven 3-node mini Verlet cloth tail (world/document coordinates)
 	clothTail: [VerletClothNode, VerletClothNode, VerletClothNode];
 	clothTailInit: boolean;
@@ -363,6 +385,7 @@ const MAX_UPWARD_HOP_HEIGHT = 68;
 const MAX_GAP_LEAP_DIST = 148;
 const RAPPEL_DROP_THRESHOLD = 95;
 const RAPPEL_SWING_REACH_X = 92;
+const LADDER_HORIZ_REACH_X = 55;
 
 // Warm upper-left museum skylight & cool-umber studio shadow anchors
 const WARM_SKYLIGHT = { r: 255, g: 250, b: 238 };
@@ -458,6 +481,7 @@ export class GalleryCaretakers {
 	private portals: PrintPortal[] = [];
 	private agents: CaretakerAgent[] = [];
 	private recoilingRigs: Array<{ rig: RappelRig; scale: number }> = [];
+	private foldingLadders: Array<{ rig: LadderRig }> = [];
 	private footprints: DampFootprint[] = [];
 	private wringFlecks: WringFleck[] = [];
 	private pendingResidues: ResidueSpot[] = [];
@@ -565,6 +589,10 @@ export class GalleryCaretakers {
 				const impX = (vx * 1.15 + pushDir * 165) * falloff;
 				const impY = Math.min(180, Math.max(-40, vy * 0.45)) * falloff;
 				a.rappelRig.applyImpulse(impX, impY, true);
+			} else if (a.locoState === 'climbing_ladder' && a.ladderRig) {
+				const pushDir = Math.abs(vx) > 25 ? Math.sign(vx) : dx >= 0 ? 1 : -1;
+				const imp = (vx * 0.22 + pushDir * 36) * falloff;
+				a.ladderRig.applyFlexImpulse(imp, true);
 			}
 		}
 	}
@@ -985,6 +1013,15 @@ export class GalleryCaretakers {
 				rappelTimer: 0,
 				rappelStepPhase: initStride,
 
+				ladderRig: null,
+				ladderMode: null,
+				ladderTargetLedgeId: null,
+				ladderHeightFrac: 0,
+				ladderClimbPhase: 0,
+				ladderLastRungStep: 0,
+				ladderTimer: 0,
+				ladderCarryTimer: 0,
+
 				clothTail: [
 					{ x: homeX, y: startY - 14, px: homeX, py: startY - 14 },
 					{ x: homeX, y: startY - 11, px: homeX, py: startY - 11 },
@@ -1026,6 +1063,9 @@ export class GalleryCaretakers {
 				a.hasActiveReachTarget = false;
 				a.transitPlan = null;
 				a.jobs = [];
+				if (a.locoState === 'climbing_ladder' && a.ladderRig) {
+					a.ladderMode = 'climb_down';
+				}
 			}
 		}
 	}
@@ -1044,6 +1084,7 @@ export class GalleryCaretakers {
 		this.footprints = [];
 		this.wringFlecks = [];
 		this.recoilingRigs = [];
+		this.foldingLadders = [];
 		this.resetAllPortalsImmediate();
 		this.agents = [];
 		this.active = false;
@@ -1066,6 +1107,7 @@ export class GalleryCaretakers {
 		this.stopLoop();
 		this.agents = [];
 		this.recoilingRigs = [];
+		this.foldingLadders = [];
 		this.footprints = [];
 		this.wringFlecks = [];
 		this.active = false;
@@ -1574,6 +1616,14 @@ export class GalleryCaretakers {
 			}
 		}
 
+		for (let i = this.foldingLadders.length - 1; i >= 0; i--) {
+			const fl = this.foldingLadders[i];
+			fl.rig.step(dt);
+			if (fl.rig.state === 'done') {
+				this.foldingLadders.splice(i, 1);
+			}
+		}
+
 		this.render();
 
 		const anyPortalLifted = this.portals.some((p) => p.liftCurrent > 0.008 || p.liftTarget > 0);
@@ -1582,7 +1632,8 @@ export class GalleryCaretakers {
 			!anyPortalLifted &&
 			this.footprints.length === 0 &&
 			this.wringFlecks.length === 0 &&
-			this.recoilingRigs.length === 0
+			this.recoilingRigs.length === 0 &&
+			this.foldingLadders.length === 0
 		) {
 			this.resetAllPortalsImmediate();
 			this.agents = [];
@@ -2366,6 +2417,323 @@ export class GalleryCaretakers {
 		return false;
 	}
 
+	/**
+	 * PHASE 4 PORTABLE ARCHIVAL BEECHWOOD STUDIO LADDER CLIMBING
+	 * ----------------------------------------------------------
+	 * Plants a physical miniature wooden extension ladder on `baseLedge`, telescopes
+	 * it smoothly onto the vertical gallery wall, and transitions the caretaker into
+	 * rung-by-rung 4-limb climbing IK (`'climbing_ladder'`).
+	 */
+	private startLadderClimb(
+		a: CaretakerAgent,
+		baseLedge: WorldLedge,
+		targetX: number,
+		topY: number,
+		mode: LadderMode,
+		targetLedgeId: string | null
+	): void {
+		if (a.rappelRig) {
+			this.releaseRappelRig(a);
+		}
+		if (a.ladderRig) {
+			this.releaseLadderRig(a, 'base');
+		}
+
+		const docW = Math.max(320, document.documentElement.clientWidth || window.innerWidth);
+		const pad = Math.min(10, Math.max(4, (baseLedge.right - baseLedge.left) * 0.12));
+		const minBaseX = Math.max(18, baseLedge.left + pad);
+		const maxBaseX = Math.min(docW - 18, baseLedge.right - pad);
+
+		// Choose lean direction so the ladder leans naturally toward targetX without clipping viewport edges
+		let leanDir: -1 | 1 = targetX >= a.x ? 1 : -1;
+		if (a.x < 48) leanDir = 1;
+		else if (a.x > docW - 48) leanDir = -1;
+
+		// Offset base slightly back from targetX so the leaning top rails land cleanly right beside targetX
+		const estRise = Math.max(40, Math.min(LADDER_MAX_LENGTH - 12, baseLedge.y - topY));
+		const leanRun = estRise * 0.216;
+		const idealBaseX = targetX - leanDir * leanRun * 0.72;
+		const baseX = Math.max(minBaseX, Math.min(maxBaseX, idealBaseX));
+
+		a.ladderRig = new LadderRig({
+			baseX,
+			baseY: baseLedge.y,
+			topY,
+			leanDir,
+			baseLedgeId: baseLedge.id,
+			targetLedgeId,
+			scale: a.scale,
+		});
+		a.ladderMode = mode;
+		a.ladderTargetLedgeId = targetLedgeId;
+		a.ladderHeightFrac = 0;
+		a.ladderClimbPhase = 0;
+		a.ladderLastRungStep = 0;
+		a.ladderTimer = 0;
+		a.ladderCarryTimer = 0;
+		a.locoState = 'climbing_ladder';
+		a.x = baseX;
+		a.y = baseLedge.y;
+		a.facing = leanDir;
+		a.currentLedgeId = baseLedge.id;
+		a.currentLedgeY = baseLedge.y;
+		a.currentLedgeMaterial = baseLedge.material;
+		a.ridingCrayonId = null;
+		a.transitPlan = null;
+		a.isWalking = false;
+		a.isScrubbing = false;
+		a.isMopping = false;
+		a.hasActiveReachTarget = false;
+		a.heightOffSurface = 0;
+		this.callbacks?.onLadderPlant?.();
+	}
+
+	/**
+	 * Smoothly fold & retract the active wooden studio ladder onto the caretaker's shoulder
+	 * (handing the 0.20s retraction animation off to `foldingLadders` so zero orphaned ladders ever remain).
+	 */
+	private releaseLadderRig(a: CaretakerAgent, foldAnchor: 'base' | 'top' = 'base'): void {
+		const rig = a.ladderRig;
+		if (!rig) return;
+		rig.beginFolding(foldAnchor);
+		this.foldingLadders.push({ rig });
+		a.ladderRig = null;
+		a.ladderMode = null;
+		a.ladderTargetLedgeId = null;
+		a.ladderTimer = 0;
+		a.ladderCarryTimer = 1.35;
+		this.callbacks?.onLadderFold?.();
+	}
+
+	/**
+	 * If a target ledge is taller than a single extension ladder span, find the highest reachable
+	 * intermediate ledge above `fromLedge` so caretakers climb cleanly in multi-stage ladder hops.
+	 */
+	private findIntermediateUpLedge(
+		fromLedge: WorldLedge,
+		destLedge: WorldLedge,
+		targetX: number
+	): WorldLedge | null {
+		const maxClimbRise = LADDER_MAX_LENGTH * 0.92;
+		let best: WorldLedge | null = null;
+		let bestScore = Infinity;
+
+		for (const l of this.worldGravity.getLedges()) {
+			if (l.id === fromLedge.id || l.id === destLedge.id) continue;
+			const rise = fromLedge.y - l.y;
+			if (rise < 36 || rise > maxClimbRise) continue;
+			if (l.y <= destLedge.y + 8) continue;
+
+			const overlapL = Math.max(fromLedge.left, l.left);
+			const overlapR = Math.min(fromLedge.right, l.right);
+			const horizGap =
+				overlapR >= overlapL
+					? 0
+					: Math.min(Math.abs(fromLedge.right - l.left), Math.abs(l.right - fromLedge.left));
+			if (horizGap > 140) continue;
+
+			const distToDestY = l.y - destLedge.y;
+			const distToTargetX = Math.abs(Math.max(l.left, Math.min(l.right, targetX)) - targetX);
+			const score = distToDestY * 0.8 + horizGap * 1.3 + distToTargetX * 0.5;
+			if (score < bestScore) {
+				bestScore = score;
+				best = l;
+			}
+		}
+
+		return best;
+	}
+
+	/**
+	 * Step an active Phase 4 wooden ladder climb:
+	 * - Plants & telescopes the beechwood ladder onto the vertical wall (`'planting'`)
+	 * - Climbs rung-by-rung with creak foley & subtle wood flex (`'climb_to_ledge'` / `'mid_wall_work'` / `'climb_down'`)
+	 * - Supports leaning out from top rungs to scrub strokes/drips/wet patches/crooked words within ~55px
+	 * - Steps cleanly off onto an upper ledge or climbs briskly down & folds onto shoulder with zero orphans.
+	 */
+	private stepLadderState(
+		a: CaretakerAgent,
+		targetX: number,
+		targetY: number,
+		dt: number,
+		moveSpeed: number,
+		allowReachWork: boolean
+	): boolean {
+		const rig = a.ladderRig;
+		if (!rig) {
+			a.locoState = 'airborne';
+			a.vx = 0;
+			a.vy = 0;
+			return false;
+		}
+
+		a.ladderTimer += dt;
+
+		// Keep dynamic base ledges (`viewport_floor`, `header_lip`) synced on scroll
+		if (rig.baseLedgeId) {
+			const baseLedge = this.worldGravity.getLedgeById(rig.baseLedgeId);
+			if (baseLedge) {
+				const clampedBaseX = Math.max(baseLedge.left + 8, Math.min(baseLedge.right - 8, rig.baseX));
+				rig.updateBasePosition(clampedBaseX, baseLedge.y);
+			}
+		}
+
+		rig.step(dt);
+
+		// Helper to step cleanly off onto a walkable ledge and fold the ladder
+		const stepOntoLedge = (ledge: WorldLedge, foldAnchor: 'base' | 'top'): void => {
+			const exitX = foldAnchor === 'top' ? rig.topX : rig.baseX;
+			a.x = Math.max(ledge.left + 6, Math.min(ledge.right - 6, exitX));
+			a.y = ledge.y;
+			a.vx = 0;
+			a.vy = 0;
+			a.locoState = 'grounded';
+			a.currentLedgeId = ledge.id;
+			a.currentLedgeY = ledge.y;
+			a.currentLedgeMaterial = ledge.material;
+			a.heightOffSurface = 0;
+			a.landingSquash = foldAnchor === 'base' ? 0.14 : 0.18;
+			a.isWalking = false;
+			a.isScrubbing = false;
+			a.isMopping = false;
+			this.releaseLadderRig(a, foldAnchor);
+		};
+
+		// Safety failsafe so no caretaker can EVER stall on a ladder under extreme resize/scroll
+		if (a.ladderTimer > 7.5) {
+			const fallbackLedge =
+				(rig.targetLedgeId ? this.worldGravity.getLedgeById(rig.targetLedgeId) : null) ??
+				(rig.baseLedgeId ? this.worldGravity.getLedgeById(rig.baseLedgeId) : null) ??
+				this.worldGravity.getFloorLedge();
+			stepOntoLedge(fallbackLedge, 'base');
+			return false;
+		}
+
+		// Planting phase (0.22s): caretaker plants rubber feet & telescopes rails onto the wall
+		if (rig.state === 'planting') {
+			a.x = rig.baseX;
+			a.y = rig.baseY;
+			a.facing = rig.leanDir;
+			a.heightOffSurface = 0;
+			a.isWalking = false;
+			a.isScrubbing = false;
+			a.isMopping = false;
+			return false;
+		}
+
+		// Determine desired climb height fraction based on active LadderMode
+		let desiredFrac = a.ladderHeightFrac;
+		let destLedge: WorldLedge | null = null;
+		let climbSpeed = Math.max(158, moveSpeed * 0.72);
+
+		if (a.ladderMode === 'climb_to_ledge') {
+			destLedge = this.worldGravity.getLedgeById(a.ladderTargetLedgeId);
+			if (!destLedge) {
+				a.ladderMode = 'climb_down';
+				desiredFrac = 0;
+			} else {
+				rig.setTargetTopY(destLedge.y - 4);
+				desiredFrac = rig.getHeightFracForY(destLedge.y);
+			}
+		} else if (a.ladderMode === 'climb_down') {
+			desiredFrac = 0;
+			climbSpeed = Math.max(195, moveSpeed * 0.88);
+		} else {
+			// 'mid_wall_work': check if target stays inside this ladder's vertical corridor (~55px horizontal reach)
+			const clampedTargetFrac = rig.getHeightFracForY(targetY + 14 * a.scale);
+			const ladderPtAtTarget = rig.getPointAlongLadder(clampedTargetFrac);
+			const horizFromLadder = Math.abs(targetX - ladderPtAtTarget.x);
+			const targetBelowBase = targetY > rig.baseY - 6;
+			const targetTooHigh = rig.baseY - (targetY - 18) > LADDER_MAX_LENGTH + 20;
+
+			if (!allowReachWork || horizFromLadder > LADDER_HORIZ_REACH_X + 8 || targetBelowBase || targetTooHigh) {
+				a.ladderMode = 'climb_down';
+				desiredFrac = 0;
+				climbSpeed = Math.max(195, moveSpeed * 0.88);
+			} else {
+				// Smoothly telescope taller if mid-wall stroke/drip continues upward
+				if (targetY - 18 < rig.topY + 4 && rig.baseY - (targetY - 18) <= LADDER_MAX_LENGTH) {
+					rig.setTargetTopY(targetY - 18);
+				}
+				const desiredFootY = Math.min(rig.baseY - 4, targetY + 14.5 * a.scale);
+				desiredFrac = rig.getHeightFracForY(desiredFootY);
+			}
+		}
+
+		// Pause climbing briefly while bracing from a Wash water splash
+		const braceScale = rig.splashBraceTimer > 0.12 ? 0.25 : 1.0;
+		const fracDiff = desiredFrac - a.ladderHeightFrac;
+		const ladderLen = Math.max(36, rig.currentLength);
+		const maxFracStep = (climbSpeed * braceScale * dt) / ladderLen;
+
+		if (Math.abs(fracDiff) > 0.004) {
+			const stepFrac = Math.sign(fracDiff) * Math.min(Math.abs(fracDiff), maxFracStep);
+			a.ladderHeightFrac = Math.max(0, Math.min(1, a.ladderHeightFrac + stepFrac));
+			const movedPx = Math.abs(stepFrac) * ladderLen;
+			a.ladderClimbPhase += (movedPx / LADDER_RUNG_SPACING) * Math.PI * (stepFrac >= 0 ? 1 : -1);
+
+			const rungStep = Math.floor(Math.abs(a.ladderClimbPhase) / Math.PI);
+			if (rungStep !== a.ladderLastRungStep) {
+				a.ladderLastRungStep = rungStep;
+				this.callbacks?.onLadderCreak?.();
+				rig.applyFlexImpulse(rig.leanDir * (stepFrac >= 0 ? 4.8 : -3.8), false);
+			}
+		}
+
+		// Sync caretaker world position onto the live flexing wooden ladder!
+		const pos = rig.getPointAlongLadder(a.ladderHeightFrac);
+		a.x = pos.x;
+		a.y = pos.y;
+		a.isWalking = false;
+		a.heightOffSurface = Math.max(0, rig.baseY - a.y);
+
+		// Check completion for 'climb_to_ledge'
+		if (a.ladderMode === 'climb_to_ledge' && destLedge) {
+			if (a.ladderHeightFrac >= desiredFrac - 0.035 || a.y <= destLedge.y + 5) {
+				stepOntoLedge(destLedge, 'top');
+				return false;
+			}
+			a.facing = rig.leanDir;
+			return false;
+		}
+
+		// Check completion for 'climb_down'
+		if (a.ladderMode === 'climb_down') {
+			if (a.ladderHeightFrac <= 0.035) {
+				const baseLedge =
+					(rig.baseLedgeId ? this.worldGravity.getLedgeById(rig.baseLedgeId) : null) ??
+					this.worldGravity.findNearestLedgeAt(rig.baseX, rig.baseY, 32) ??
+					this.worldGravity.getFloorLedge();
+				stepOntoLedge(baseLedge, 'base');
+				return false;
+			}
+			a.facing = rig.leanDir;
+			return false;
+		}
+
+		// Check arrival for 'mid_wall_work'
+		if (a.ladderMode === 'mid_wall_work' && allowReachWork) {
+			const vertErr = Math.abs(a.ladderHeightFrac - desiredFrac) * ladderLen;
+			const horizErr = Math.abs(targetX - a.x);
+			if (vertErr <= 11 && horizErr <= LADDER_HORIZ_REACH_X + 6) {
+				a.hasActiveReachTarget = true;
+				a.reachTargetX = targetX;
+				a.reachTargetY = targetY;
+				a.reachOffsetY = targetY - a.y;
+				if (Math.abs(targetX - a.x) > 4) {
+					a.facing = targetX >= a.x ? 1 : -1;
+				}
+				if (a.isScrubbing || a.isMopping) {
+					rig.applyFlexImpulse(Math.cos(a.scrubPhase) * 1.9 * dt * 60 * 0.22, false);
+				}
+				return true;
+			}
+			a.facing = rig.leanDir;
+		}
+
+		return false;
+	}
+
 	private planVerticalTransit(
 		a: CaretakerAgent,
 		targetX: number,
@@ -2382,6 +2750,19 @@ export class GalleryCaretakers {
 			const mode: RappelMode = targetLedgeId ? 'descend_to_ledge' : 'mid_wall_work';
 			this.startRappel(a, anchor, mode, targetLedgeId, targetX);
 			return;
+		}
+
+		// Phase 4: Route upward vertical transit into Portable Archival Wooden Studio Ladders!
+		if (direction === 'up' && allowLedgeSnap) {
+			const fromLedge =
+				this.worldGravity.getLedgeById(a.currentLedgeId) ??
+				this.worldGravity.findNearestLedgeAt(a.x, a.y, 24);
+			if (fromLedge) {
+				const mode: LadderMode = targetLedgeId ? 'climb_to_ledge' : 'mid_wall_work';
+				const topY = targetLedgeId ? targetY - 4 : targetY - 18;
+				this.startLadderClimb(a, fromLedge, targetX, topY, mode, targetLedgeId);
+				return;
+			}
 		}
 
 		const originLedgeId = a.currentLedgeId;
@@ -2586,11 +2967,19 @@ export class GalleryCaretakers {
 			return this.stepRappelState(a, targetX, targetY, dt, moveSpeed, allowReachWork);
 		}
 
+		// 1c. Complete or update active Phase 4 Wooden Studio Ladder Climb
+		if (a.locoState === 'climbing_ladder') {
+			return this.stepLadderState(a, targetX, targetY, dt, moveSpeed, allowReachWork);
+		}
+
 		// Safety failsafe: if a single waypoint takes > 3.2s (or > 5.0s for return), route directly via wall_transit
 		const maxWaypointSec = allowReachWork ? 3.2 : 5.0;
 		if (a.waypointTimer > maxWaypointSec && !(a.locoState === 'wall_transit' && a.transitPlan && !a.transitPlan.allowLedgeSnap)) {
 			if (a.rappelRig) {
 				this.releaseRappelRig(a);
+			}
+			if (a.ladderRig) {
+				this.releaseLadderRig(a, 'base');
 			}
 			const approachDir = targetX >= a.x ? 1 : -1;
 			const dir: VerticalTransitDirection =
@@ -2845,22 +3234,33 @@ export class GalleryCaretakers {
 				return false;
 			}
 
-			// B3. GOING UP -> Agile upward hop if within jump height, else Phase 4 ladder transit slot!
+			// B3. GOING UP -> Agile upward hop if within jump height, else Phase 4 Portable Wooden Ladder!
 			const upDist = currentLedge.y - destLedge.y;
-			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, match.standX));
+			const climbDest =
+				upDist > LADDER_MAX_LENGTH * 0.92
+					? (this.findIntermediateUpLedge(currentLedge, destLedge, match.standX) ?? destLedge)
+					: destLedge;
+			const climbUpDist = currentLedge.y - climbDest.y;
+			const landX = Math.max(climbDest.left + 8, Math.min(climbDest.right - 8, match.standX));
+			const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, landX));
+
+			if (climbUpDist > MAX_UPWARD_HOP_HEIGHT || Math.abs(landX - alignX) > 110) {
+				// Carry the compact folded beechwood ladder over the shoulder while walking to set it up!
+				a.ladderCarryTimer = Math.max(a.ladderCarryTimer, 0.35);
+			}
+
 			if (Math.abs(a.x - alignX) > 12) {
 				walkAlongCurrentLedge(alignX, moveSpeed);
 				return false;
 			}
 
-			const landX = Math.max(destLedge.left + 8, Math.min(destLedge.right - 8, match.standX));
-			if (upDist <= MAX_UPWARD_HOP_HEIGHT && Math.abs(landX - a.x) <= 110) {
-				this.initiateBallisticJump(a, landX, destLedge.y, destLedge.id, currentLedge.id, 0.078, upDist + 14);
+			if (climbUpDist <= MAX_UPWARD_HOP_HEIGHT && Math.abs(landX - a.x) <= 110) {
+				this.initiateBallisticJump(a, landX, climbDest.y, climbDest.id, currentLedge.id, 0.078, climbUpDist + 14);
 				return false;
 			}
 
-			// Higher ledge above jump reach -> Phase 4 Ladder Up slot!
-			this.planVerticalTransit(a, landX, destLedge.y, 'up', destLedge.id, false);
+			// Higher ledge above jump reach -> plant & climb miniature archival wooden extension ladder!
+			this.startLadderClimb(a, currentLedge, landX, climbDest.y - 4, 'climb_to_ledge', climbDest.id);
 			return false;
 		}
 
@@ -2918,18 +3318,25 @@ export class GalleryCaretakers {
 			return false;
 		}
 
-		// Target is above currentLedge beyond reach -> walk directly underneath, then enter Phase 4 Ladder Up slot!
+		// Target is above currentLedge beyond reach -> carry ladder underneath, plant & climb up!
+		const isAboveReach = targetY < currentLedge.y - MAX_REACH_UP;
+		if (isAboveReach) {
+			a.ladderCarryTimer = Math.max(a.ladderCarryTimer, 0.35);
+		}
 		const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
 		if (Math.abs(a.x - alignX) > 12) {
 			walkAlongCurrentLedge(alignX, moveSpeed);
 			return false;
 		}
-		const dir: VerticalTransitDirection = targetY < currentLedge.y - MAX_REACH_UP ? 'up' : 'lateral';
+		if (isAboveReach) {
+			this.startLadderClimb(a, currentLedge, targetX, targetY - 18, 'mid_wall_work', null);
+			return false;
+		}
 		this.planVerticalTransit(
 			a,
 			allowReachWork ? targetX - a.facing * 9 : targetX,
 			allowReachWork ? targetY + 13 : targetY,
-			dir,
+			'lateral',
 			null,
 			allowReachWork
 		);
@@ -3020,6 +3427,9 @@ export class GalleryCaretakers {
 			}
 			if (a.floorHopCooldown > 0) {
 				a.floorHopCooldown = Math.max(0, a.floorHopCooldown - dt);
+			}
+			if (a.ladderCarryTimer > 0) {
+				a.ladderCarryTimer = Math.max(0, a.ladderCarryTimer - dt);
 			}
 
 			if (a.portal) {
@@ -3191,6 +3601,8 @@ export class GalleryCaretakers {
 							a.rappelMode = 'descend_to_ledge';
 							a.rappelTargetLedgeId = below?.id ?? 'viewport_floor';
 						}
+					} else if (a.locoState === 'climbing_ladder' && a.ladderRig) {
+						a.ladderMode = 'climb_down';
 					}
 
 					if (a.wantsAdmire) {
@@ -3330,6 +3742,18 @@ export class GalleryCaretakers {
 									a.rappelTargetLedgeId = below?.id ?? 'viewport_floor';
 								}
 							}
+						} else if (a.locoState === 'climbing_ladder' && a.ladderRig) {
+							const nextAnchor = nextJob ? this.getJobAnchor(nextJob) : { x: a.homeX, y: a.homeY };
+							const nextFrac = a.ladderRig.getHeightFracForY(nextAnchor.y + 14 * a.scale);
+							const ptOnLadder = a.ladderRig.getPointAlongLadder(nextFrac);
+							const withinCorridor =
+								nextJob &&
+								Math.abs(nextAnchor.x - ptOnLadder.x) <= LADDER_HORIZ_REACH_X &&
+								nextAnchor.y < a.ladderRig.baseY - 8 &&
+								a.ladderRig.baseY - nextAnchor.y <= LADDER_MAX_LENGTH;
+							if (!withinCorridor) {
+								a.ladderMode = 'climb_down';
+							}
 						}
 
 						if (a.wardrobe.carryingCloth && job.points.length >= 3 && nextJob && a.locoState !== 'airborne') {
@@ -3366,7 +3790,12 @@ export class GalleryCaretakers {
 						}
 					} else {
 						const inReach = this.navigateToWorkTarget(a, pt.x, pt.y, dt, a.scrubSpeed, true, wpKey);
-						const nearWorkPt = inReach || Math.hypot(a.x - pt.x, a.y - pt.y) < 110;
+						const ladderReadyToWork =
+							a.locoState !== 'climbing_ladder' ||
+							(a.ladderMode === 'mid_wall_work' && a.ladderRig?.state === 'propped');
+						const nearWorkPt =
+							inReach ||
+							(ladderReadyToWork && Math.hypot(a.x - pt.x, a.y - pt.y) < (a.locoState === 'climbing_ladder' ? 62 : 110));
 
 						if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump' && nearWorkPt) {
 							a.isScrubbing = true;
@@ -3491,7 +3920,12 @@ export class GalleryCaretakers {
 					const speed = job.waypointIndex === 0 ? a.walkSpeed : a.scrubSpeed * 1.18;
 					const wpKey = `mop:${a.jobIndex}:${job.waypointIndex}`;
 					const inReach = this.navigateToWorkTarget(a, wp.x, wp.y, dt, speed, true, wpKey);
-					const nearMopPt = inReach || Math.hypot(a.x - wp.x, a.y - wp.y) < 120;
+					const ladderReadyToMop =
+						a.locoState !== 'climbing_ladder' ||
+						(a.ladderMode === 'mid_wall_work' && a.ladderRig?.state === 'propped');
+					const nearMopPt =
+						inReach ||
+						(ladderReadyToMop && Math.hypot(a.x - wp.x, a.y - wp.y) < (a.locoState === 'climbing_ladder' ? 64 : 120));
 
 					if (a.locoState !== 'airborne' && a.locoState !== 'crouch_jump' && nearMopPt) {
 						a.isMopping = true;
@@ -3569,11 +4003,18 @@ export class GalleryCaretakers {
 				this.stepBallisticState(a, dt);
 				if (a.locoState === 'rappelling' && a.rappelRig) {
 					this.stepRappelState(a, a.homeX, a.homeY, dt, a.walkSpeed, false);
+				} else if (a.locoState === 'climbing_ladder' && a.ladderRig) {
+					this.stepLadderState(a, a.homeX, a.homeY, dt, a.walkSpeed, false);
 				}
 				a.isWalking = false;
 				a.isScrubbing = false;
 				a.isMopping = false;
-				if (a.phaseTime >= 0.38 && a.locoState !== 'airborne' && a.locoState !== 'rappelling') {
+				if (
+					a.phaseTime >= 0.38 &&
+					a.locoState !== 'airborne' &&
+					a.locoState !== 'rappelling' &&
+					a.locoState !== 'climbing_ladder'
+				) {
 					a.phase = 'returning';
 					a.phaseTime = 0;
 					a.isWalking = true;
@@ -3613,6 +4054,9 @@ export class GalleryCaretakers {
 				if (arrived || Math.hypot(destX - a.x, destY - a.y) <= 16) {
 					if (a.rappelRig) {
 						this.releaseRappelRig(a);
+					}
+					if (a.ladderRig) {
+						this.releaseLadderRig(a, 'base');
 					}
 					a.phase = 'tucking';
 					a.phaseTime = 0;
@@ -3704,6 +4148,11 @@ export class GalleryCaretakers {
 			renderRappelRig(ctx, rec.rig, sx, sy, rec.scale);
 		}
 
+		// Transient folding archival beechwood studio ladders retracting cleanly away
+		for (const fl of this.foldingLadders) {
+			renderLadderRig(ctx, fl.rig, sx, sy);
+		}
+
 		const visible = this.agents
 			.filter((a) => a.phase !== 'done' && a.phaseTime >= 0)
 			.sort((a, b) => a.y - b.y);
@@ -3712,15 +4161,22 @@ export class GalleryCaretakers {
 			const cx = a.x - sx;
 			const cy = a.y - sy;
 			if (cx < -72 || cx > this.viewW + 72 || cy < -72 || cy > this.viewH + 72) {
-				// Still render the climbing line if its anchor or upper rope is visible in the viewport
+				// Still render climbing line or wooden ladder if its span crosses the viewport
 				if (a.rappelRig && a.locoState === 'rappelling') {
 					renderRappelRig(ctx, a.rappelRig, sx, sy, a.scale);
+				}
+				if (a.ladderRig && a.locoState === 'climbing_ladder') {
+					renderLadderRig(ctx, a.ladderRig, sx, sy);
 				}
 				continue;
 			}
 
 			if (a.rappelRig && a.locoState === 'rappelling') {
 				renderRappelRig(ctx, a.rappelRig, sx, sy, a.scale);
+			}
+			// Render ladder shadow + wooden rails & rungs strictly behind the climbing caretaker!
+			if (a.ladderRig && a.locoState === 'climbing_ladder') {
+				renderLadderRig(ctx, a.ladderRig, sx, sy);
 			}
 
 			ctx.save();
@@ -3758,9 +4214,15 @@ export class GalleryCaretakers {
 		const isCrouchJump = a.locoState === 'crouch_jump';
 		const isAirborne = a.locoState === 'airborne';
 		const isRappelling = a.locoState === 'rappelling';
+		const isClimbingLadder = a.locoState === 'climbing_ladder';
 		const isWallTransit = a.locoState === 'wall_transit';
 		const isLedgeWorking = a.locoState === 'ledge_working' && a.hasActiveReachTarget;
 		const rig = a.rappelRig;
+		const ladderRig = a.ladderRig;
+		const isPlantingLadder = isClimbingLadder && ladderRig?.state === 'planting';
+		const ladderSplashBrace = isClimbingLadder && ladderRig ? ladderRig.splashBraceTimer > 0 : false;
+		const ladderWorking = isClimbingLadder && !isPlantingLadder && (working || a.shoveTimer > 0);
+		const ladderLeanDir = ladderRig ? ladderRig.leanDir : f;
 		const rappelSwingAngle = isRappelling && rig ? rig.swingAngle : 0;
 		const rappelSwingAmt = isRappelling && rig
 			? Math.min(1, Math.abs(rig.swingAngle) * 2.2 + rig.swingSpeed / 160 + (rig.splashBraceTimer > 0 ? 0.5 : 0))
@@ -3804,6 +4266,19 @@ export class GalleryCaretakers {
 			const baseLean = working ? -0.58 : rappelAscending ? -0.54 : -0.68;
 			const swingLean = Math.max(-0.24, Math.min(0.24, rappelSwingAngle * 0.55));
 			torsoAngle = baseLean * f + swingLean;
+		} else if (isClimbingLadder) {
+			if (isPlantingLadder) {
+				// Steady forward lean while planting feet & telescoping wooden rails onto wall
+				torsoAngle = 0.16 * f;
+			} else if (ladderWorking && a.hasActiveReachTarget) {
+				// Lean out cleanly from the top rungs toward the stroke/drip/wet patch while anchored by back hand!
+				const reachDx = (a.reachTargetX - a.x) / a.scale;
+				const leanOut = Math.max(-0.34, Math.min(0.34, reachDx * 0.012));
+				torsoAngle = 0.14 * ladderLeanDir + leanOut;
+			} else {
+				// Natural ~12° lean matching the 77.5° studio ladder angle + subtle hip weight-shift
+				torsoAngle = 0.21 * ladderLeanDir + Math.sin(a.ladderClimbPhase) * 0.045;
+			}
 		} else if (isWallTransit) {
 			torsoAngle = 0.1 * f;
 		} else if (isAdmiring) {
@@ -3822,13 +4297,22 @@ export class GalleryCaretakers {
 
 		const hipY = isRappelling
 			? -13.6 + Math.sin(a.rappelStepPhase * 2) * (rappelPayingOut || rappelAscending ? 0.55 : 0.1)
-			: -15.6 +
-				totalCrouch * 0.68 -
-				walkBob -
-				tiptoeLift +
-				dtAlarm * 1.2 +
-				(isAirborne ? -1.4 : 0);
-		const hip: Vec2 = { x: isRappelling ? -f * 2.4 : 0, y: hipY };
+			: isClimbingLadder
+				? isPlantingLadder
+					? -15.2
+					: -14.6 + Math.sin(a.ladderClimbPhase * 2) * (ladderWorking ? 0.15 : 0.65)
+				: -15.6 +
+					totalCrouch * 0.68 -
+					walkBob -
+					tiptoeLift +
+					dtAlarm * 1.2 +
+					(isAirborne ? -1.4 : 0);
+		const hipX = isRappelling
+			? -f * 2.4
+			: isClimbingLadder && !isPlantingLadder
+				? -ladderLeanDir * 1.2 + Math.sin(a.ladderClimbPhase) * (ladderWorking ? 0.2 : 0.72)
+				: 0;
+		const hip: Vec2 = { x: hipX, y: hipY };
 
 		const torsoLen = 12.2 - totalCrouch * 0.12 + highReach01 * 0.9;
 		const shoulder: Vec2 = {
@@ -3846,6 +4330,15 @@ export class GalleryCaretakers {
 		} else if (isRappelling) {
 			// Head counter-tilts forward toward the wall/work mark while body leans back into harness
 			headTilt = (working ? 0.54 : rappelAscending ? -0.25 : 0.44) * f;
+		} else if (isClimbingLadder) {
+			if (isPlantingLadder) {
+				headTilt = -0.32 * f; // Looking up as the top rails kiss the wall
+			} else if (ladderWorking) {
+				headTilt = 0.14 * f;
+			} else {
+				const goingDown = a.ladderMode === 'climb_down';
+				headTilt = (goingDown ? 0.34 : -0.28) * f;
+			}
 		} else if (highReach01 > 0.1) {
 			headTilt = -0.34 * highReach01 * f;
 		} else if (lowReach01 > 0.1) {
@@ -3919,6 +4412,30 @@ export class GalleryCaretakers {
 					foot,
 					footAngle,
 					grounded: Math.max(0, 0.82 * (1 - swingTuck * 0.85)),
+				};
+			}
+
+			if (isClimbingLadder && !isPlantingLadder) {
+				// True 4-limb foot-over-foot ladder rung climbing IK!
+				const isFront = phaseSign > 0;
+				const rungStep = a.ladderClimbPhase + (isFront ? 0 : Math.PI);
+				const stepLift = ladderWorking ? (isFront ? 0.48 : 0.0) : Math.max(0, Math.sin(rungStep));
+				const footRungY = ladderWorking
+					? isFront
+						? -4.6
+						: 0.2
+					: -stepLift * 5.8;
+				const footRungX = (isFront ? 1.65 : -1.65) + ladderLeanDir * (0.6 + stepLift * 0.9);
+				const kneeBendOut = 3.2 + stepLift * 1.9;
+				const knee: Vec2 = {
+					x: hip.x + ladderLeanDir * kneeBendOut + (isFront ? 0.7 : -0.7),
+					y: hip.y + (footRungY - hip.y) * 0.46 - stepLift * 1.6,
+				};
+				return {
+					knee,
+					foot: { x: footRungX, y: footRungY },
+					footAngle: (0.12 - stepLift * 0.18) * ladderLeanDir,
+					grounded: Math.max(0.25, 1 - stepLift * 0.7),
 				};
 			}
 
@@ -4074,6 +4591,70 @@ export class GalleryCaretakers {
 				frontElbow = {
 					x: (shoulder.x + frontHand.x) * 0.5 - f * 0.9,
 					y: (shoulder.y + frontHand.y) * 0.5 + 2.2,
+				};
+			}
+		} else if (isClimbingLadder) {
+			if (isPlantingLadder) {
+				// Both hands firmly gripping & guiding the two beechwood side rails upward onto the wall
+				frontHand = { x: shoulder.x + f * 6.8, y: shoulder.y - 2.4 };
+				frontElbow = { x: shoulder.x + f * 3.1, y: shoulder.y + 1.8 };
+				backHand = { x: shoulder.x + f * 4.2, y: shoulder.y - 3.6 };
+				backElbow = { x: shoulder.x + f * 1.2, y: shoulder.y + 1.4 };
+			} else if (ladderSplashBrace) {
+				// Wash water splash hit! Both hands lock tightly onto the wooden rails to brace
+				frontHand = { x: shoulder.x + ladderLeanDir * 3.6, y: shoulder.y - 4.2 };
+				frontElbow = { x: shoulder.x + ladderLeanDir * 4.4, y: shoulder.y + 1.2 };
+				backHand = { x: shoulder.x - ladderLeanDir * 2.8, y: shoulder.y - 3.6 };
+				backElbow = { x: shoulder.x - ladderLeanDir * 3.4, y: shoulder.y + 1.5 };
+			} else if (ladderWorking) {
+				// Back hand anchors firmly onto the wooden ladder rail at shoulder height
+				backHand = { x: -ladderLeanDir * 2.4, y: shoulder.y - 2.6 };
+				backElbow = {
+					x: (shoulder.x + backHand.x) * 0.5 - f * 1.8,
+					y: (shoulder.y + backHand.y) * 0.5 + 1.9,
+				};
+
+				// Front hand leans out with the folded linen cloth to scrub/blot/straighten!
+				const sx = Math.cos(a.scrubPhase) * (a.isMopping ? 4.6 : 3.6);
+				const sy = Math.sin(a.scrubPhase * 1.4) * (a.isMopping ? 2.6 : 2.1);
+				if (a.hasActiveReachTarget) {
+					const relX = (a.reachTargetX - a.x) / a.scale;
+					const relY = (a.reachTargetY - a.y) / a.scale;
+					const dxArm = relX - shoulder.x;
+					const dyArm = relY - shoulder.y;
+					const armDist = Math.hypot(dxArm, dyArm) || 0.001;
+					const clampedDist = Math.min(14.5, Math.max(5.5, armDist));
+					frontHand = {
+						x: shoulder.x + (dxArm / armDist) * clampedDist + sx * 0.72,
+						y: shoulder.y + (dyArm / armDist) * clampedDist + sy * 0.72,
+					};
+				} else {
+					frontHand = { x: shoulder.x + f * 10.4 + sx, y: shoulder.y + 1.8 + sy };
+				}
+				frontElbow = {
+					x: (shoulder.x + frontHand.x) * 0.5 - f * 1.1,
+					y: (shoulder.y + frontHand.y) * 0.5 + 1.7,
+				};
+			} else {
+				// Contralateral hand-over-hand climbing locked onto actual ladder rungs!
+				// Front arm moves in antiphase with front leg (natural human ladder climbing)
+				const frontArmLift = Math.max(0, Math.sin(a.ladderClimbPhase + Math.PI));
+				const backArmLift = Math.max(0, Math.sin(a.ladderClimbPhase));
+				frontHand = {
+					x: 2.35 + ladderLeanDir * 1.4,
+					y: shoulder.y - 2.4 - frontArmLift * 5.2,
+				};
+				frontElbow = {
+					x: shoulder.x + 3.4 + ladderLeanDir * 0.8,
+					y: (shoulder.y + frontHand.y) * 0.5 + 2.2,
+				};
+				backHand = {
+					x: -2.35 + ladderLeanDir * 1.1,
+					y: shoulder.y - 2.4 - backArmLift * 5.2,
+				};
+				backElbow = {
+					x: shoulder.x - 3.2 + ladderLeanDir * 0.6,
+					y: (shoulder.y + backHand.y) * 0.5 + 2.2,
 				};
 			}
 		} else if (isWringing) {
@@ -4340,6 +4921,69 @@ export class GalleryCaretakers {
 				ctx.fill();
 			}
 			ctx.restore();
+			return;
+		}
+
+		// Special case: Height-aware Detached Wall Shadow when climbing a propped studio ladder!
+		// Offset widens lower on the ladder (further off the wall) and tightens toward the top rungs!
+		if (a.locoState === 'climbing_ladder' && a.ladderRig && a.ladderRig.state !== 'planting') {
+			const offFactor = 1 - Math.min(0.85, a.ladderHeightFrac * 0.82);
+			const offX = (2.8 + 6.4 * offFactor) * scale;
+			const offY = (3.2 + 7.4 * offFactor) * scale;
+			const passes = [
+				{ alpha: 0.062 * alphaScale, extraW: 1.9, mult: 1.07 },
+				{ alpha: 0.118 * alphaScale, extraW: 0.5, mult: 0.98 },
+			];
+			for (const pass of passes) {
+				ctx.save();
+				ctx.scale(scale, scale);
+				ctx.strokeStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
+				ctx.fillStyle = `rgba(22, 18, 14, ${pass.alpha.toFixed(3)})`;
+				ctx.lineCap = 'round';
+				ctx.lineJoin = 'round';
+
+				const ox = (offX / scale) * pass.mult;
+				const oy = (offY / scale) * pass.mult;
+
+				ctx.lineWidth = 2.4 + pass.extraW;
+				ctx.beginPath();
+				ctx.moveTo(pose.hip.x + ox, pose.hip.y + oy);
+				ctx.lineTo(pose.backKnee.x + ox * 0.95, pose.backKnee.y + oy * 0.95);
+				ctx.lineTo(pose.backFoot.x + ox * 0.9, pose.backFoot.y + oy * 0.9);
+				ctx.moveTo(pose.hip.x + ox, pose.hip.y + oy);
+				ctx.lineTo(pose.frontKnee.x + ox * 0.95, pose.frontKnee.y + oy * 0.95);
+				ctx.lineTo(pose.frontFoot.x + ox * 0.9, pose.frontFoot.y + oy * 0.9);
+				ctx.stroke();
+
+				ctx.lineWidth = 5.2 + pass.extraW;
+				ctx.beginPath();
+				ctx.moveTo(pose.hip.x + ox, pose.hip.y + oy);
+				ctx.lineTo(pose.shoulder.x + ox * 0.92, pose.shoulder.y + oy * 0.92);
+				ctx.stroke();
+
+				ctx.lineWidth = 1.85 + pass.extraW * 0.55;
+				ctx.beginPath();
+				ctx.moveTo(pose.shoulder.x + ox * 0.92, pose.shoulder.y + oy * 0.92);
+				ctx.lineTo(pose.backElbow.x + ox * 0.9, pose.backElbow.y + oy * 0.9);
+				ctx.lineTo(pose.backHand.x + ox * 0.85, pose.backHand.y + oy * 0.85);
+				ctx.moveTo(pose.shoulder.x + ox * 0.92, pose.shoulder.y + oy * 0.92);
+				ctx.lineTo(pose.frontElbow.x + ox * 0.88, pose.frontElbow.y + oy * 0.88);
+				ctx.lineTo(pose.frontHand.x + ox * 0.8, pose.frontHand.y + oy * 0.8);
+				ctx.stroke();
+
+				ctx.beginPath();
+				ctx.ellipse(
+					pose.head.x + ox * 0.9,
+					pose.head.y + oy * 0.9,
+					2.85 + pass.extraW * 0.32,
+					3.15 + pass.extraW * 0.32,
+					0,
+					0,
+					Math.PI * 2
+				);
+				ctx.fill();
+				ctx.restore();
+			}
 			return;
 		}
 
@@ -4657,6 +5301,17 @@ export class GalleryCaretakers {
 		// Waist climbing harness & brushed-steel figure-8 descender when rappelling
 		if (a.locoState === 'rappelling') {
 			drawRappelHarness(ctx, pose.hip.x, pose.hip.y, pose.torsoAngle, f);
+		}
+
+		// Compact folded beechwood studio ladder carried diagonally across the back shoulder
+		if (
+			a.ladderCarryTimer > 0 &&
+			a.locoState !== 'climbing_ladder' &&
+			a.locoState !== 'rappelling' &&
+			a.phase !== 'peeking' &&
+			a.phase !== 'tucking'
+		) {
+			drawCarriedLadder(ctx, pose.shoulder.x, pose.shoulder.y, pose.torsoAngle, f);
 		}
 
 		// Tapered neck with chin cast ambient-occlusion shadow
