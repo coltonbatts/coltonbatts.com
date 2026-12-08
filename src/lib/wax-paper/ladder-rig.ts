@@ -27,19 +27,21 @@ export interface LadderRungPosition {
 	frac: number;
 }
 
-export const LADDER_RAIL_SPACING = 7.5;
-export const LADDER_RAIL_THICKNESS = 1.5;
+export const LADDER_RAIL_SPACING = 9.0;
+export const LADDER_RAIL_THICKNESS = 2.15;
 export const LADDER_RUNG_SPACING = 9.5;
 export const LADDER_MIN_LENGTH = 54;
-export const LADDER_MAX_LENGTH = 310;
-export const LADDER_FOLDED_LENGTH = 22;
+export const LADDER_MAX_LENGTH = 860;
+export const LADDER_FOLDED_LENGTH = 24;
 
 const PLANT_DURATION = 0.22;
 const FOLD_DURATION = 0.2;
-// Realistic ~77.5° studio extension ladder lean angle (cos ≈ 0.216, sin ≈ 0.976)
+// Realistic ~77.5° studio extension ladder lean angle, capping horizontal run on tall extensions
+// so multi-section studio ladders stay sleek and gallery-proportioned.
 const LEAN_RAD = (77.5 * Math.PI) / 180;
 const LEAN_COS = Math.cos(LEAN_RAD);
 const LEAN_SIN = Math.sin(LEAN_RAD);
+const MAX_LEAN_RUN = 30;
 
 const FLEX_STIFFNESS = 195;
 const FLEX_DAMPING = 13.8;
@@ -96,11 +98,22 @@ export class LadderRig {
 	}
 
 	/** Horizontal displacement from base to top at full `currentLength` */
+	private computeLeanRun(len: number): number {
+		return Math.min(MAX_LEAN_RUN, len * LEAN_COS);
+	}
+
+	/** Vertical rise from base to top at full `currentLength` */
+	private computeRise(len: number): number {
+		const run = this.computeLeanRun(len);
+		return Math.sqrt(Math.max(16, len * len - run * run));
+	}
+
+	/** Horizontal displacement from base to top at full `currentLength` */
 	public get topX(): number {
 		if (this.state === 'folding' && this.foldAnchor === 'top') {
 			return this.foldFixedTopX;
 		}
-		return this.baseX + this.leanDir * this.currentLength * LEAN_COS;
+		return this.baseX + this.leanDir * this.computeLeanRun(this.currentLength);
 	}
 
 	/** Vertical document Y of the top rail tips */
@@ -108,13 +121,13 @@ export class LadderRig {
 		if (this.state === 'folding' && this.foldAnchor === 'top') {
 			return this.foldFixedTopY;
 		}
-		return this.baseY - this.currentLength * LEAN_SIN;
+		return this.baseY - this.computeRise(this.currentLength);
 	}
 
 	/** Live effective base X (moves upward when pulling ladder up onto an upper ledge) */
 	public get effectiveBaseX(): number {
 		if (this.state === 'folding' && this.foldAnchor === 'top') {
-			return this.foldFixedTopX - this.leanDir * this.currentLength * LEAN_COS;
+			return this.foldFixedTopX - this.leanDir * this.computeLeanRun(this.currentLength);
 		}
 		return this.baseX;
 	}
@@ -122,7 +135,7 @@ export class LadderRig {
 	/** Live effective base Y (moves upward when pulling ladder up onto an upper ledge) */
 	public get effectiveBaseY(): number {
 		if (this.state === 'folding' && this.foldAnchor === 'top') {
-			return this.foldFixedTopY + this.currentLength * LEAN_SIN;
+			return this.foldFixedTopY + this.computeRise(this.currentLength);
 		}
 		return this.baseY;
 	}
@@ -158,8 +171,8 @@ export class LadderRig {
 		if (this.state === 'folding' || this.state === 'done') return;
 		this.foldAnchor = anchor;
 		this.foldStartLength = this.currentLength;
-		this.foldFixedTopX = this.baseX + this.leanDir * this.currentLength * LEAN_COS;
-		this.foldFixedTopY = this.baseY - this.currentLength * LEAN_SIN;
+		this.foldFixedTopX = this.baseX + this.leanDir * this.computeLeanRun(this.currentLength);
+		this.foldFixedTopY = this.baseY - this.computeRise(this.currentLength);
 		this.state = 'folding';
 		this.stateTime = 0;
 	}
@@ -171,7 +184,7 @@ export class LadderRig {
 
 	/** Map a desired document Y along the ladder to a normalized height fraction `[0, 1]` */
 	public getHeightFracForY(docY: number): number {
-		const rise = Math.max(10, this.currentLength * LEAN_SIN);
+		const rise = Math.max(10, this.computeRise(this.currentLength));
 		return Math.max(0, Math.min(1, (this.effectiveBaseY - docY) / rise));
 	}
 
@@ -289,14 +302,15 @@ export class LadderRig {
  * RGB strokes/fills for microseconds-per-frame 60fps performance.
  * ============================================================================ */
 
-const WOOD_LIT = '#C7A477';
-const WOOD_SHADE = '#8F6D46';
-const WOOD_HIGHLIGHT = '#E2C69E';
-const RUNG_TOP = '#BF9A6C';
-const RUNG_UNDERSIDE = '#7C5D39';
-const RUBBER_FOOT = '#23201D';
-const BRASS_RIVET = '#B5945B';
-const BRASS_GLINT = '#DFC48D';
+const WOOD_OUTLINE = '#5A3E22';
+const WOOD_SHADE = '#7D5A34';
+const WOOD_LIT = '#B88852';
+const WOOD_HIGHLIGHT = '#E6CBA2';
+const RUNG_TOP = '#AD804B';
+const RUNG_UNDERSIDE = '#5E4224';
+const RUBBER_FOOT = '#1F1C19';
+const BRASS_RIVET = '#D4AF5A';
+const BRASS_GLINT = '#F2DC9B';
 
 /**
  * Render a live planting, propped, or folding `LadderRig` in viewport coordinates:
@@ -361,8 +375,8 @@ export function renderLadderRig(
 
 	// Penumbra + core shadow passes for both rails
 	const shadowPasses = [
-		{ extraW: 1.75 * s, alpha: 0.052 * foldFade, shift: 1.06 },
-		{ extraW: 0.45 * s, alpha: 0.098 * foldFade, shift: 0.98 },
+		{ extraW: 2.2 * s, alpha: 0.075 * foldFade, shift: 1.07 },
+		{ extraW: 0.65 * s, alpha: 0.145 * foldFade, shift: 0.98 },
 	];
 
 	for (const pass of shadowPasses) {
@@ -386,8 +400,8 @@ export function renderLadderRig(
 	}
 
 	// Individual diagonal rung shadows projected across the alabaster wall between shadowed rails
-	ctx.strokeStyle = `rgba(22, 18, 14, ${(0.088 * foldFade).toFixed(3)})`;
-	ctx.lineWidth = 1.25 * s;
+	ctx.strokeStyle = `rgba(22, 18, 14, ${(0.135 * foldFade).toFixed(3)})`;
+	ctx.lineWidth = 1.55 * s;
 	ctx.beginPath();
 	for (let i = 0; i < rungCount; i++) {
 		const r = rig.getRungPosition(i);
@@ -405,24 +419,24 @@ export function renderLadderRig(
 
 	// 2. Tight dark rubber-foot contact AO where the ladder meets the base ledge/floor
 	if (!(isFolding && rig.foldAnchor === 'top')) {
-		const aoAlpha = 0.32 * plantP * foldFade;
+		const aoAlpha = 0.38 * plantP * foldFade;
 		ctx.fillStyle = `rgba(18, 15, 12, ${aoAlpha.toFixed(3)})`;
 		ctx.beginPath();
-		ctx.ellipse(bx - halfRail + 0.5 * s, by + 0.5 * s, 2.2 * s, 0.85 * s, 0, 0, Math.PI * 2);
-		ctx.ellipse(bx + halfRail + 0.5 * s, by + 0.5 * s, 2.2 * s, 0.85 * s, 0, 0, Math.PI * 2);
+		ctx.ellipse(bx - halfRail + 0.5 * s, by + 0.6 * s, 2.6 * s, 1.0 * s, 0, 0, Math.PI * 2);
+		ctx.ellipse(bx + halfRail + 0.5 * s, by + 0.6 * s, 2.6 * s, 1.0 * s, 0, 0, Math.PI * 2);
 		ctx.fill();
 	}
 
 	// 3. Discrete horizontal beechwood rungs (shaded underside + warm lit top face)
 	// Underside shade pass
 	ctx.strokeStyle = RUNG_UNDERSIDE;
-	ctx.lineWidth = 1.45 * s;
+	ctx.lineWidth = 1.95 * s;
 	ctx.beginPath();
 	for (let i = 0; i < rungCount; i++) {
 		const r = rig.getRungPosition(i);
 		const rxL = r.leftX - sx;
 		const rxR = r.rightX - sx;
-		const ry = r.y - sy + 0.35 * s;
+		const ry = r.y - sy + 0.42 * s;
 		ctx.moveTo(rxL, ry);
 		ctx.lineTo(rxR, ry);
 	}
@@ -430,7 +444,7 @@ export function renderLadderRig(
 
 	// Warm oiled beechwood rung top face
 	ctx.strokeStyle = RUNG_TOP;
-	ctx.lineWidth = 1.05 * s;
+	ctx.lineWidth = 1.35 * s;
 	ctx.beginPath();
 	for (let i = 0; i < rungCount; i++) {
 		const r = rig.getRungPosition(i);
@@ -442,15 +456,25 @@ export function renderLadderRig(
 	}
 	ctx.stroke();
 
-	// 4. Parallel archival beechwood side rails (shaded flank -> lit face -> skylight rim)
+	// 4. Parallel archival beechwood side rails (deep edge -> shaded flank -> lit face -> skylight rim)
+	// Crisp dark timber outer edge for instant silhouette clarity on light alabaster paper
+	ctx.strokeStyle = WOOD_OUTLINE;
+	ctx.lineWidth = railW + 0.85 * s;
+	ctx.beginPath();
+	ctx.moveTo(bx - halfRail + 0.25 * s, by + 0.2 * s);
+	ctx.quadraticCurveTo(ctrlX - halfRail + 0.25 * s, ctrlY + 0.2 * s, tx - halfRail + 0.25 * s, ty + 0.2 * s);
+	ctx.moveTo(bx + halfRail + 0.25 * s, by + 0.2 * s);
+	ctx.quadraticCurveTo(ctrlX + halfRail + 0.25 * s, ctrlY + 0.2 * s, tx + halfRail + 0.25 * s, ty + 0.2 * s);
+	ctx.stroke();
+
 	// Shaded flank (down-right)
 	ctx.strokeStyle = WOOD_SHADE;
-	ctx.lineWidth = railW + 0.35 * s;
+	ctx.lineWidth = railW + 0.32 * s;
 	ctx.beginPath();
-	ctx.moveTo(bx - halfRail + 0.28 * s, by + 0.2 * s);
-	ctx.quadraticCurveTo(ctrlX - halfRail + 0.28 * s, ctrlY + 0.2 * s, tx - halfRail + 0.28 * s, ty + 0.2 * s);
-	ctx.moveTo(bx + halfRail + 0.28 * s, by + 0.2 * s);
-	ctx.quadraticCurveTo(ctrlX + halfRail + 0.28 * s, ctrlY + 0.2 * s, tx + halfRail + 0.28 * s, ty + 0.2 * s);
+	ctx.moveTo(bx - halfRail + 0.18 * s, by + 0.14 * s);
+	ctx.quadraticCurveTo(ctrlX - halfRail + 0.18 * s, ctrlY + 0.14 * s, tx - halfRail + 0.18 * s, ty + 0.14 * s);
+	ctx.moveTo(bx + halfRail + 0.18 * s, by + 0.14 * s);
+	ctx.quadraticCurveTo(ctrlX + halfRail + 0.18 * s, ctrlY + 0.14 * s, tx + halfRail + 0.18 * s, ty + 0.14 * s);
 	ctx.stroke();
 
 	// Lit beechwood body
@@ -465,12 +489,12 @@ export function renderLadderRig(
 
 	// Crisp upper-left skylight wood bevel highlight
 	ctx.strokeStyle = WOOD_HIGHLIGHT;
-	ctx.lineWidth = 0.48 * s;
+	ctx.lineWidth = 0.65 * s;
 	ctx.beginPath();
-	ctx.moveTo(bx - halfRail - 0.38 * s, by - 0.2 * s);
-	ctx.quadraticCurveTo(ctrlX - halfRail - 0.38 * s, ctrlY - 0.2 * s, tx - halfRail - 0.38 * s, ty - 0.2 * s);
-	ctx.moveTo(bx + halfRail - 0.38 * s, by - 0.2 * s);
-	ctx.quadraticCurveTo(ctrlX + halfRail - 0.38 * s, ctrlY - 0.2 * s, tx + halfRail - 0.38 * s, ty - 0.2 * s);
+	ctx.moveTo(bx - halfRail - 0.52 * s, by - 0.22 * s);
+	ctx.quadraticCurveTo(ctrlX - halfRail - 0.52 * s, ctrlY - 0.22 * s, tx - halfRail - 0.52 * s, ty - 0.22 * s);
+	ctx.moveTo(bx + halfRail - 0.52 * s, by - 0.22 * s);
+	ctx.quadraticCurveTo(ctrlX + halfRail - 0.52 * s, ctrlY - 0.22 * s, tx + halfRail - 0.52 * s, ty - 0.22 * s);
 	ctx.stroke();
 
 	// 5. Tiny brass rung-pin rivets along both side rails

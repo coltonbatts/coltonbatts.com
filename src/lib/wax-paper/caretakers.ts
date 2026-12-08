@@ -2451,7 +2451,7 @@ export class GalleryCaretakers {
 
 		// Offset base slightly back from targetX so the leaning top rails land cleanly right beside targetX
 		const estRise = Math.max(40, Math.min(LADDER_MAX_LENGTH - 12, baseLedge.y - topY));
-		const leanRun = estRise * 0.216;
+		const leanRun = Math.min(30, estRise * 0.216);
 		const idealBaseX = targetX - leanDir * leanRun * 0.72;
 		const baseX = Math.max(minBaseX, Math.min(maxBaseX, idealBaseX));
 
@@ -2972,8 +2972,8 @@ export class GalleryCaretakers {
 			return this.stepLadderState(a, targetX, targetY, dt, moveSpeed, allowReachWork);
 		}
 
-		// Safety failsafe: if a single waypoint takes > 3.2s (or > 5.0s for return), route directly via wall_transit
-		const maxWaypointSec = allowReachWork ? 3.2 : 5.0;
+		// Safety failsafe: if a single waypoint takes > 4.6s (or > 5.8s for return), route directly via wall_transit
+		const maxWaypointSec = allowReachWork ? 4.6 : 5.8;
 		if (a.waypointTimer > maxWaypointSec && !(a.locoState === 'wall_transit' && a.transitPlan && !a.transitPlan.allowLedgeSnap)) {
 			if (a.rappelRig) {
 				this.releaseRappelRig(a);
@@ -3320,10 +3320,32 @@ export class GalleryCaretakers {
 
 		// Target is above currentLedge beyond reach -> carry ladder underneath, plant & climb up!
 		const isAboveReach = targetY < currentLedge.y - MAX_REACH_UP;
+		const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
+
+		// If currentLedge does not extend underneath targetX (e.g. narrow photo lip vs margin stroke),
+		// drop or rappel down to a wider ledge below (such as the viewport floor) so we can plant a ladder directly underneath!
+		if (isAboveReach && Math.abs(targetX - alignX) > LADDER_HORIZ_REACH_X) {
+			const lowerLedge = this.worldGravity.findLedgeBelow(alignX, currentLedge.y + 8, 700, currentLedge.id);
+			if (lowerLedge && targetX >= lowerLedge.left - LADDER_HORIZ_REACH_X && targetX <= lowerLedge.right + LADDER_HORIZ_REACH_X) {
+				if (Math.abs(a.x - alignX) > 12) {
+					walkAlongCurrentLedge(alignX, moveSpeed);
+					return false;
+				}
+				const dropDy = lowerLedge.y - currentLedge.y;
+				if (dropDy > RAPPEL_DROP_THRESHOLD) {
+					const anchor = this.worldGravity.findBestRappelAnchor(alignX, currentLedge.y, currentLedge);
+					this.startRappel(a, anchor, 'descend_to_ledge', lowerLedge.id, alignX);
+				} else {
+					const landX = Math.max(lowerLedge.left + 10, Math.min(lowerLedge.right - 10, alignX));
+					this.initiateBallisticJump(a, landX, lowerLedge.y, lowerLedge.id, currentLedge.id, 0.068, 8);
+				}
+				return false;
+			}
+		}
+
 		if (isAboveReach) {
 			a.ladderCarryTimer = Math.max(a.ladderCarryTimer, 0.35);
 		}
-		const alignX = Math.max(ledgeMinX, Math.min(ledgeMaxX, targetX));
 		if (Math.abs(a.x - alignX) > 12) {
 			walkAlongCurrentLedge(alignX, moveSpeed);
 			return false;
