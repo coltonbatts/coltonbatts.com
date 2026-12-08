@@ -505,16 +505,16 @@ export function renderRappelRig(
 	if (recoilFade <= 0.02) return;
 
 	ctx.save();
-	ctx.globalAlpha = recoilFade;
+	ctx.globalAlpha = recoilFade * 0.85;
 
 	// 1. Height-aware detached rope cast shadow on the alabaster wall
-	//    Starts at 0px offset right at the wall anchor (u=0) and widens smoothly to +6.5px down-right at harness (u=1)
-	const maxOffX = (isRecoiling ? 4.2 : 6.4) * scale;
-	const maxOffY = (isRecoiling ? 5.0 : 7.4) * scale;
+	//    Starts at 0px offset right at the wall anchor (u=0) and widens smoothly to +6px down-right at harness (u=1)
+	const maxOffX = (isRecoiling ? 4.0 : 5.8) * scale;
+	const maxOffY = (isRecoiling ? 4.8 : 6.8) * scale;
 
 	const shadowPasses = [
-		{ width: 3.1 * scale, alpha: 0.055 * recoilFade, mult: 1.06 },
-		{ width: 1.75 * scale, alpha: 0.095 * recoilFade, mult: 0.98 },
+		{ width: 2.8 * scale, alpha: 0.038 * recoilFade, mult: 1.06 },
+		{ width: 1.55 * scale, alpha: 0.07 * recoilFade, mult: 0.98 },
 	];
 
 	ctx.lineCap = 'round';
@@ -535,8 +535,8 @@ export function renderRappelRig(
 		ctx.stroke();
 	}
 
-	// 2. Braided climbing line core (warm hemp / matte slate-charcoal, ~1.4px core)
-	const coreW = 1.42 * scale;
+	// 2. Braided climbing line core (warm hemp / matte slate-charcoal, delicate ~1.22px core)
+	const coreW = 1.22 * scale;
 
 	// Base dark shadow underside of cord
 	ctx.beginPath();

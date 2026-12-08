@@ -27,12 +27,12 @@ export interface LadderRungPosition {
 	frac: number;
 }
 
-export const LADDER_RAIL_SPACING = 9.0;
-export const LADDER_RAIL_THICKNESS = 2.15;
+export const LADDER_RAIL_SPACING = 8.4;
+export const LADDER_RAIL_THICKNESS = 1.9;
 export const LADDER_RUNG_SPACING = 9.5;
-export const LADDER_MIN_LENGTH = 54;
-export const LADDER_MAX_LENGTH = 860;
-export const LADDER_FOLDED_LENGTH = 24;
+export const LADDER_MIN_LENGTH = 52;
+export const LADDER_MAX_LENGTH = 245;
+export const LADDER_FOLDED_LENGTH = 22;
 
 const PLANT_DURATION = 0.22;
 const FOLD_DURATION = 0.2;
@@ -369,14 +369,14 @@ export function renderLadderRig(
 	const rungCount = rig.getRungCount();
 
 	ctx.save();
-	ctx.globalAlpha = foldFade;
+	ctx.globalAlpha = foldFade * 0.9;
 	ctx.lineCap = 'round';
 	ctx.lineJoin = 'round';
 
-	// Penumbra + core shadow passes for both rails
+	// Penumbra + core shadow passes for both rails (subtle so ladders sit quietly in the gallery space)
 	const shadowPasses = [
-		{ extraW: 2.2 * s, alpha: 0.075 * foldFade, shift: 1.07 },
-		{ extraW: 0.65 * s, alpha: 0.145 * foldFade, shift: 0.98 },
+		{ extraW: 2.0 * s, alpha: 0.05 * foldFade, shift: 1.06 },
+		{ extraW: 0.55 * s, alpha: 0.1 * foldFade, shift: 0.98 },
 	];
 
 	for (const pass of shadowPasses) {
@@ -400,7 +400,7 @@ export function renderLadderRig(
 	}
 
 	// Individual diagonal rung shadows projected across the alabaster wall between shadowed rails
-	ctx.strokeStyle = `rgba(22, 18, 14, ${(0.135 * foldFade).toFixed(3)})`;
+	ctx.strokeStyle = `rgba(22, 18, 14, ${(0.09 * foldFade).toFixed(3)})`;
 	ctx.lineWidth = 1.55 * s;
 	ctx.beginPath();
 	for (let i = 0; i < rungCount; i++) {
