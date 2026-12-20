@@ -1,0 +1,127 @@
+---
+/*
+ * /reel — a minimal reel page. Scaffold only: type, spacing and words are
+ * placeholders to restyle. The player itself is driven by src/data/reel.ts
+ * (set ready: true once the cut is exported), via the existing ReelStage.
+ */
+import BaseLayout from '../layouts/BaseLayout.astro';
+import ReelStage from '../components/ReelStage.astro';
+import { site } from '../config';
+---
+
+<BaseLayout title="Reel" description="Video editor and motion designer who builds the tools.">
+	<meta slot="head" name="robots" content="noindex, nofollow" />
+
+	<article class="reel-page">
+		<header class="reel-page__head">
+			<h1 class="reel-page__name">{site.title}</h1>
+			<p class="reel-page__line">Video editor and motion designer who <em>builds the tools.</em></p>
+		</header>
+
+		<div class="reel-page__stage">
+			<ReelStage />
+		</div>
+
+		<footer class="reel-page__contact">
+			<a href={`mailto:${site.email}`}>{site.email} <span aria-hidden="true">↗</span></a>
+			<span>{site.location}</span>
+		</footer>
+	</article>
+</BaseLayout>
+
+<style is:global>
+	/* Layout scaffold — swap freely. */
+	.reel-page {
+		width: min(100% - 2 * var(--gutter, 1.5rem), 72rem);
+		margin-inline: auto;
+		padding-block: clamp(3rem, 8vw, 7rem);
+		display: grid;
+		gap: clamp(2rem, 5vw, 4rem);
+	}
+	.reel-page__name {
+		margin: 0;
+		font-family: var(--display, inherit);
+		font-size: clamp(2.4rem, 7vw, 5.5rem);
+		line-height: 0.95;
+		letter-spacing: -0.02em;
+	}
+	.reel-page__line {
+		margin: 0.9rem 0 0;
+		max-width: 34ch;
+		font-size: clamp(1rem, 1.6vw, 1.25rem);
+		color: var(--ink-muted, inherit);
+	}
+	.reel-page__contact {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 1rem;
+		padding-top: 1rem;
+		border-top: 1px solid var(--rule, currentColor);
+		font: 500 0.72rem/1.4 var(--mono, monospace);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+	.reel-page__contact a { color: inherit; text-decoration: none; }
+	.reel-page__contact a:hover { text-decoration: underline; }
+
+	/* Player frame (same rules ReelStage uses on the home page styles). */
+	.reel-page .hm-reel { display: flex; flex-direction: column; gap: 0.6rem; }
+	.reel-page .hm-reel__frame {
+		position: relative;
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		display: grid;
+		place-items: center;
+		background: var(--pitch-true, #070606);
+		color: var(--paper, #ede6d8);
+		overflow: hidden;
+	}
+	.reel-page .hm-reel__print,
+	.reel-page .hm-reel__frame iframe,
+	.reel-page .hm-reel__frame video {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		border: 0;
+	}
+	.reel-page .hm-reel__print img { display: block; width: 100%; height: 100%; object-fit: cover; }
+	.reel-page .hm-reel__frame button {
+		position: absolute;
+		inset: 0;
+		z-index: 3;
+		display: flex;
+		align-items: flex-end;
+		justify-content: flex-end;
+		padding: 1.15rem;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+	}
+	.reel-page .hm-reel__frame button span {
+		padding: 0.72rem 1.1rem;
+		border: 1px solid var(--paper, #ede6d8);
+		background: var(--pitch, #0b0a0a);
+		color: var(--paper, #ede6d8);
+		font: 600 0.64rem/1 var(--mono, monospace);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+	}
+	.reel-page .hm-reel__slate {
+		margin: 0;
+		font: 500 clamp(1rem, 2.4vw, 1.6rem)/1 var(--mono, monospace);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		opacity: 0.7;
+	}
+	.reel-page .hm-reel__caption {
+		display: flex;
+		justify-content: space-between;
+		margin: 0;
+		font: 500 0.6rem/1.3 var(--mono, monospace);
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		opacity: 0.6;
+	}
+</style>
