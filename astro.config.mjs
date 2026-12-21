@@ -13,7 +13,9 @@ export default defineConfig({
 	// Preserve pre-v7 whitespace handling; the typography leans on
 	// spaces between inline elements.
 	compressHTML: true,
-	integrations: [sitemap({ filter: (page) => !page.includes('/scavenger-log') })],
+	// /reel is preview-only for now (noindex in the page); keep it out of the sitemap
+	// until the cut is live. Drop the /reel clause when it ships.
+	integrations: [sitemap({ filter: (page) => !page.includes('/scavenger-log') && !page.includes('/reel') })],
 	vite: {
 		plugins: [tailwindcss()],
 	},

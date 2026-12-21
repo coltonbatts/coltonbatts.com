@@ -3,6 +3,7 @@
  * /reel — a minimal reel page. Scaffold only: type, spacing and words are
  * placeholders to restyle. The player itself is driven by src/data/reel.ts
  * (set ready: true once the cut is exported), via the existing ReelStage.
+ * Layout: Reel-first (council default, Dec 21 2026) — player above the name.
  */
 import BaseLayout from '../layouts/BaseLayout.astro';
 import ReelStage from '../components/ReelStage.astro';
@@ -12,15 +13,15 @@ import { site } from '../config';
 <BaseLayout title="Reel" description="Video editor and motion designer who builds the tools.">
 	<meta slot="head" name="robots" content="noindex, nofollow" />
 
-	<article class="reel-page">
+	<article class="reel-page" data-layout="reel-first">
+		<div class="reel-page__stage">
+			<ReelStage />
+		</div>
+
 		<header class="reel-page__head">
 			<h1 class="reel-page__name">{site.title}</h1>
 			<p class="reel-page__line">Video editor and motion designer who <em>builds the tools.</em></p>
 		</header>
-
-		<div class="reel-page__stage">
-			<ReelStage />
-		</div>
 
 		<footer class="reel-page__contact">
 			<a href={`mailto:${site.email}`}>{site.email} <span aria-hidden="true">↗</span></a>
