@@ -3,7 +3,6 @@ import burnrate from '../assets/projects/burnrate.jpg';
 import coffee from '../assets/projects/coffee.jpg';
 import colorwizard from '../assets/projects/colorwizard.jpg';
 import fieldwork from '../assets/projects/fieldwork.png';
-import magpie from '../assets/projects/magpie.jpg';
 import tarot from '../assets/projects/tarot.jpg';
 import vcr from '../assets/projects/vcr.jpg';
 import videoStore from '../assets/projects/video-store.jpg';
@@ -14,7 +13,7 @@ import videoStore from '../assets/projects/video-store.jpg';
  * To add a project, drop a picture in src/assets/projects/ (it is shown
  * cropped to 16:10) and add one entry here, newest work near the top.
  *   image: opens full size when clicked
- *   film:  optional Vimeo video; clicking the picture plays it instead
+ *   film:  optional Vimeo video, adds a Film link
  */
 export interface Project {
 	name: string;
@@ -99,24 +98,13 @@ export const projects: Project[] = [
 		links: [{ label: 'Live', href: 'https://coffee.capturethis.com' }],
 	},
 	{
-		name: 'MagpieApp',
-		spec: 'Tauri, Rust',
-		description:
-			'Offline embroidery engine that transforms photographs into thread-matched hand-embroidery blueprints for studio production.',
-		image: {
-			src: magpie,
-			alt: 'A photograph of a figure in violet smoke placed inside an embroidery hoop in MagpieApp.',
-		},
-		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/MagpieApp' }],
-	},
-	{
 		name: 'VCR',
 		spec: 'Rust, Metal',
 		description:
 			'Headless motion renderer for Apple Silicon. Declarative YAML scenes rendered directly to ProRes 4444 with straight alpha.',
 		image: {
 			src: vcr,
-			alt: 'Frame from the VCR trailer: the words “for decades” in pixel type over dandelions and chrome rings.',
+			alt: 'Twelve lines of VCR scene code beside the frame they render: a pink and blue wireframe sphere on a transparency checkerboard.',
 		},
 		film: { vimeoId: '1166117135', aspect: 'vertical' },
 		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/VCR' }],

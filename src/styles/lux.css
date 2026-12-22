@@ -332,8 +332,16 @@ img {
   color: var(--ink-secondary);
 }
 
+/* The plate is never cropped: its width follows the viewport height, so the
+   whole photograph (ground included) always fits on one screen. */
 .lux-hero__plate-wrap {
-  margin-top: clamp(2rem, 4vh, 3.25rem);
+  width: min(100%, max(15rem, calc((100svh - 9.5rem) * 1440 / 1798)));
+  margin: clamp(2rem, 4vh, 3.25rem) 0 0;
+}
+
+.lux-hero__medium {
+  font-size: 0.8125rem;
+  color: var(--ink);
 }
 
 .lux-hero__plate-btn {
@@ -345,15 +353,45 @@ img {
 }
 
 .lux-hero__plate-img {
+  display: block;
   width: 100%;
-  aspect-ratio: 16 / 9.4;
-  object-fit: cover;
-  object-position: 50% 48%;
-  transition: transform 1.2s var(--ease-lux);
+  height: auto;
 }
 
-.lux-hero__plate-btn:hover .lux-hero__plate-img {
-  transform: scale(1.016);
+@media (min-width: 961px) {
+  .lux-hero {
+    padding-top: 2rem;
+  }
+
+  .lux-hero > .lux-wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 1fr auto;
+    column-gap: clamp(2.5rem, 5vw, 5rem);
+  }
+
+  .lux-hero__statement {
+    font-size: clamp(3.25rem, 5.5vw, 4.5rem);
+  }
+
+  .lux-hero__statement em {
+    white-space: nowrap;
+  }
+
+  .lux-hero__statement br {
+    display: none;
+  }
+
+  .lux-hero__meta {
+    margin-bottom: 2rem;
+  }
+
+  .lux-hero__plate-wrap {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    width: min(46vw, 42rem, max(20rem, calc((100svh - 9.5rem) * 1440 / 1798)));
+    margin-top: 0;
+  }
 }
 
 .lux-caption {
@@ -871,9 +909,6 @@ img {
   }
   .lux-hero__meta > span {
     padding-right: 4.5rem;
-  }
-  .lux-hero__plate-img {
-    aspect-ratio: 4 / 3;
   }
   .lux-stills__wall {
     display: flex;

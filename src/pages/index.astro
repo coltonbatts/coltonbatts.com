@@ -6,7 +6,7 @@ import { projects } from '../data/projects';
 import resume from '../data/resume_source.json';
 import '../styles/lux.css';
 
-import heroPlate from '../assets/art/01-untitled-2021.png';
+import heroPlate from '../assets/art/09-untitled-2021.png';
 import stillPrimary from '../assets/art/02-365-256.png';
 import stillSecondary from '../assets/art/19-thinking-about-cotton-candy.png';
 import stillTertiary from '../assets/art/23-untitled-2021.png';
@@ -122,7 +122,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 			<section class="lux-hero">
 				<div class="lux-wrap">
 					<h1 class="lux-hero__statement">
-						Video editor and motion designer<br />who <em>builds the tools.</em>
+						Video editor and motion designer{' '}<br />who <em>builds the tools.</em>
 					</h1>
 
 					<div class="lux-hero__meta">
@@ -130,20 +130,20 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 						<a class="lux-link" href={`mailto:${site.email}`}>{site.email}</a>
 					</div>
 
-					<figure class="lux-hero__plate-wrap" style="margin-inline: 0; margin-bottom: 0;">
+					<figure class="lux-hero__plate-wrap">
 						<button
 							type="button"
 							class="lux-hero__plate-btn"
 							data-lightbox-src={heroPlate.src}
-							data-lightbox-title="Suburban Gothic, 2021"
-							data-lightbox-alt="A dark house at night; one window glows red, a white cloth form hangs in the yard."
-							aria-label="Inspect Suburban Gothic, 2021"
+							data-lightbox-title="Untitled, 2021. Photograph, composited. No AI."
+							data-lightbox-alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
+							aria-label="Inspect Untitled, 2021"
 						>
 							<Image
 								src={heroPlate}
-								alt="A dark house at night; one window glows red, a white cloth form hangs in the yard."
-								widths={[900, 1440, 2000]}
-								sizes="(max-width: 900px) 92vw, 1240px"
+								alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
+								widths={[480, 800, 1100, 1440]}
+								sizes="(max-width: 960px) 92vw, 46vw"
 								loading="eager"
 								fetchpriority="high"
 								decoding="async"
@@ -151,8 +151,8 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 							/>
 						</button>
 						<figcaption class="lux-caption">
-							<span class="lux-caption__title">Suburban Gothic</span>
-							<span>2021</span>
+							<span class="lux-caption__title">Untitled, 2021</span>
+							<span class="lux-hero__medium">Photograph, composited. No AI.</span>
 						</figcaption>
 					</figure>
 				</div>
@@ -222,19 +222,10 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 											<button
 												type="button"
 												class="lux-print__trigger"
-												{...(item.film
-													? {
-															'data-screen-vimeo': item.film.vimeoId,
-															'data-screen-title': `${item.name} — Film`,
-															'data-screen-aspect': item.film.aspect,
-															'aria-label': `Play the ${item.name} film`,
-														}
-													: {
-															'data-lightbox-src': item.image.src.src,
-															'data-lightbox-title': item.name,
-															'data-lightbox-alt': item.image.alt,
-															'aria-label': `Enlarge ${item.name}`,
-														})}
+												data-lightbox-src={item.image.src.src}
+												data-lightbox-title={item.name}
+												data-lightbox-alt={item.image.alt}
+												aria-label={`Enlarge ${item.name}`}
 											>
 												<Image
 													src={item.image.src}
