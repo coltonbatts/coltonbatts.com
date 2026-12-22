@@ -26,17 +26,6 @@ export interface Project {
 
 export const projects: Project[] = [
 	{
-		name: 'Burnrate',
-		spec: 'Rust, Tauri',
-		description:
-			'Menu bar tracker for paid AI subscriptions. Watches every reset window and tells you which one to use next, before the quota expires.',
-		image: {
-			src: burnrate,
-			alt: 'Burnrate window showing time and quota left on Claude, Codex and Antigravity, beside a terminal splitting four hours between them.',
-		},
-		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/burnrate' }],
-	},
-	{
 		name: 'Video Store',
 		spec: 'React, TypeScript',
 		description:
@@ -46,6 +35,17 @@ export const projects: Project[] = [
 			alt: 'Two AI video takes compared side by side: a woman in black holding a burning rose in front of a paper moon.',
 		},
 		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/VIDEO_STORE' }],
+	},
+	{
+		name: 'Burnrate',
+		spec: 'Rust, Tauri',
+		description:
+			'Menu bar tracker for paid AI subscriptions. Watches every reset window and tells you which one to use next, before the quota expires.',
+		image: {
+			src: burnrate,
+			alt: 'Three candles burned to different heights beside the Burnrate panel, which shows Claude, Codex and Gemini with 68, 16 and 42 percent left.',
+		},
+		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/burnrate' }],
 	},
 	{
 		name: 'ColorWizard',
