@@ -26,20 +26,12 @@ const films = [
 		vimeoId: '1122006774',
 		aspect: 'landscape' as const,
 	},
-	{
-		client: 'Under Armour',
-		role: 'Lead Editor — Brand training series',
-		year: '2022',
-		vimeoId: null,
-		aspect: 'landscape' as const,
-	},
-	{
-		client: 'Kate Spade',
-		role: 'Motion Systems',
-		year: '2023',
-		vimeoId: null,
-		aspect: 'landscape' as const,
-	},
+];
+
+// Credits with no public cut to screen. Move one into `films` once it has a Vimeo ID.
+const credits = [
+	{ client: 'Under Armour', role: 'Brand training series', year: '2022' },
+	{ client: 'Kate Spade', role: 'Motion systems', year: '2023' },
 ];
 
 const stills = [
@@ -176,28 +168,31 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 										<span class="lux-ledger__role">{film.role}</span>
 										<span class="lux-ledger__year">{film.year}</span>
 										<div class="lux-ledger__actions">
-											{film.vimeoId ? (
-												<button
-													type="button"
-													class="lux-link"
-													data-screen-vimeo={film.vimeoId}
-													data-screen-title={`${film.client} — ${film.year}`}
-													data-screen-aspect={film.aspect}
-												>
-													Screen ↗
-												</button>
-											) : (
-												<a
-													class="lux-link lux-link--muted"
-													href={`mailto:${site.email}?subject=${encodeURIComponent(`Private screener — ${film.client}`)}`}
-												>
-													On request
-												</a>
-											)}
+											<button
+												type="button"
+												class="lux-link"
+												data-screen-vimeo={film.vimeoId}
+												data-screen-title={`${film.client} — ${film.year}`}
+												data-screen-aspect={film.aspect}
+											>
+												Screen ↗
+											</button>
 										</div>
 									</li>
 								))}
 							</ol>
+
+							<div class="lux-credits">
+								<h3 class="lux-credits__label">Also edited for</h3>
+								<ul class="lux-credits__list">
+									{credits.map((credit) => (
+										<li>
+											<span class="lux-credits__client">{credit.client}</span>
+											<span>{credit.role}, {credit.year}</span>
+										</li>
+									))}
+								</ul>
+							</div>
 
 							<div class="lux-ledger__foot">
 								<span>Capture This Agency &amp; direct commissions</span>

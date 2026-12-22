@@ -138,6 +138,7 @@ body {
 .lux-caption,
 .lux-rail,
 .lux-ledger,
+.lux-credits,
 .lux-ledger__foot,
 .lux-instrument__head,
 .lux-instrument__desc,
@@ -530,6 +531,37 @@ img {
   gap: 1.1rem;
   font-size: 0.8125rem;
   white-space: nowrap;
+}
+
+/* Text-only credits: no public cut, so no link and no empty action slot */
+.lux-credits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem clamp(1.5rem, 3vw, 3rem);
+  margin-top: 1.75rem;
+  font-size: 0.8125rem;
+  color: var(--ink-secondary);
+}
+
+.lux-credits__label {
+  margin: 0;
+  font: inherit;
+  color: var(--ink-muted);
+}
+
+.lux-credits__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem clamp(1.5rem, 3vw, 3rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lux-credits__client {
+  margin-right: 0.5em;
+  color: var(--ink);
 }
 
 .lux-ledger__foot {
