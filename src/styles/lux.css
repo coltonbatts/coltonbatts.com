@@ -139,7 +139,9 @@ body {
 .lux-rail,
 .lux-ledger,
 .lux-ledger__foot,
-.lux-instrument,
+.lux-instrument__head,
+.lux-instrument__desc,
+.lux-instrument__links,
 .lux-stills__head,
 .lux-info,
 .lux-footer {
@@ -469,7 +471,7 @@ img {
   color: var(--ink-muted);
 }
 
-/* ── Movement III: Software / Instruments ────────────────────────────────── */
+/* ── Movement III: Tools ────────────────────────────────── */
 .lux-instruments {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -479,8 +481,22 @@ img {
 .lux-instrument {
   display: flex;
   flex-direction: column;
-  padding-top: 1.4rem;
-  border-top: 1px solid var(--hairline);
+}
+
+.lux-instrument .lux-instrument__plate {
+  margin: 0 0 1.15rem;
+}
+
+/* Several plates are screenshots on paper-coloured grounds; the hairline holds their edge */
+.lux-instrument__plate .lux-print__trigger:not(:focus-visible) {
+  outline: 1px solid var(--hairline);
+  outline-offset: -1px;
+}
+
+.lux-instrument__plate .lux-print__img {
+  display: block;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
 }
 
 .lux-instrument__head {

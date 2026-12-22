@@ -2,6 +2,7 @@
 import { Image } from 'astro:assets';
 import CrayonPack from '../components/CrayonPack.astro';
 import { site } from '../config';
+import { projects } from '../data/projects';
 import resume from '../data/resume_source.json';
 import '../styles/lux.css';
 
@@ -38,48 +39,6 @@ const films = [
 		year: '2023',
 		vimeoId: null,
 		aspect: 'landscape' as const,
-	},
-];
-
-const instruments = [
-	{
-		name: 'VCR',
-		spec: 'Rust, Metal',
-		description:
-			'Headless motion renderer for Apple Silicon. Declarative YAML scenes rendered directly to ProRes 4444 with straight alpha.',
-		vimeoId: '1166117135',
-		vimeoAspect: 'vertical' as const,
-		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/VCR', external: true }],
-	},
-	{
-		name: 'ColorWizard',
-		spec: 'Web, macOS',
-		description:
-			'Spectral color instrument translating any reference pixel into physical oil-paint recipes and DMC thread matches via Kubelka–Munk optics.',
-		vimeoId: null,
-		vimeoAspect: null,
-		links: [
-			{ label: 'Launch', href: 'https://colorwizard.app/', external: true },
-			{ label: 'GitHub', href: 'https://github.com/coltonbatts/colorwizard', external: true },
-		],
-	},
-	{
-		name: 'MagpieApp',
-		spec: 'Tauri, Rust',
-		description:
-			'Offline embroidery engine that transforms photographs into thread-matched hand-embroidery blueprints for studio production.',
-		vimeoId: null,
-		vimeoAspect: null,
-		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/MagpieApp', external: true }],
-	},
-	{
-		name: 'Capture This Coffee',
-		spec: 'Web application',
-		description:
-			'Live crew intake and barista batching workflow built for high-tempo commercial production sets.',
-		vimeoId: null,
-		vimeoAspect: null,
-		links: [{ label: 'Live', href: 'https://coffee.capturethis.com', external: true }],
 	},
 ];
 
@@ -149,7 +108,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 					<a href="/" class="lux-brand">Colton Batts</a>
 					<ul class="lux-nav__links">
 						<li><a href="#film">Film</a></li>
-						<li><a href="#instruments">Instruments</a></li>
+						<li><a href="#tools">Tools</a></li>
 						<li><a href="#stills">Stills</a></li>
 						<li><a href="#information">Information</a></li>
 						<li><button type="button" class="lux-nav__wash" data-lux-wash>Wash</button></li>
@@ -246,18 +205,47 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 				</div>
 			</section>
 
-			<!-- Movement III — Instruments / Software -->
-			<section id="instruments" class="lux-section" aria-labelledby="instruments-heading">
+			<!-- Movement III — Tools -->
+			<section id="tools" class="lux-section" aria-labelledby="tools-heading">
 				<div class="lux-wrap">
 					<div class="lux-grid">
 						<div class="lux-rail">
-							<h2 id="instruments-heading" class="lux-label">Instruments</h2>
+							<h2 id="tools-heading" class="lux-label">Tools</h2>
 						</div>
 
 						<div class="lux-content">
 							<div class="lux-instruments">
-								{instruments.map((item) => (
+								{projects.map((item) => (
 									<article class="lux-instrument" data-lux-reveal>
+										<!-- Same frame classes as the Stills, so the wax engine treats it as a mounted print -->
+										<figure class="lux-print lux-instrument__plate">
+											<button
+												type="button"
+												class="lux-print__trigger"
+												{...(item.film
+													? {
+															'data-screen-vimeo': item.film.vimeoId,
+															'data-screen-title': `${item.name} — Film`,
+															'data-screen-aspect': item.film.aspect,
+															'aria-label': `Play the ${item.name} film`,
+														}
+													: {
+															'data-lightbox-src': item.image.src.src,
+															'data-lightbox-title': item.name,
+															'data-lightbox-alt': item.image.alt,
+															'aria-label': `Enlarge ${item.name}`,
+														})}
+											>
+												<Image
+													src={item.image.src}
+													alt={item.image.alt}
+													widths={[480, 800, 1200]}
+													sizes="(max-width: 960px) 92vw, 34vw"
+													class="lux-print__img"
+												/>
+											</button>
+										</figure>
+
 										<div class="lux-instrument__head">
 											<h3 class="lux-instrument__name">{item.name}</h3>
 											<span class="lux-instrument__spec">{item.spec}</span>
@@ -266,13 +254,13 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 										<p class="lux-instrument__desc">{item.description}</p>
 
 										<div class="lux-instrument__links">
-											{item.vimeoId && (
+											{item.film && (
 												<button
 													type="button"
 													class="lux-link"
-													data-screen-vimeo={item.vimeoId}
+													data-screen-vimeo={item.film.vimeoId}
 													data-screen-title={`${item.name} — Film`}
-													data-screen-aspect={item.vimeoAspect ?? 'landscape'}
+													data-screen-aspect={item.film.aspect}
 												>
 													Film ↗
 												</button>
@@ -281,10 +269,10 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 												<a
 													class="lux-link lux-link--muted"
 													href={link.href}
-													target={link.external ? '_blank' : undefined}
-													rel={link.external ? 'noopener noreferrer' : undefined}
+													target="_blank"
+													rel="noopener noreferrer"
 												>
-													{link.label}{link.external ? ' ↗' : ''}
+													{link.label} ↗
 												</a>
 											))}
 										</div>

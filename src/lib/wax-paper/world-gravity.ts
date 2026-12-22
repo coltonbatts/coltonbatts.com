@@ -38,7 +38,7 @@ export interface WorldGravityOptions {
 }
 
 const PHOTO_SELECTORS = '.lux-hero__plate-btn, .lux-print__trigger';
-const HAIRLINE_TOP_SELECTORS = '.lux-hero__meta, .lux-ledger, .lux-instrument, .lux-info, .lux-cv__item, .lux-footer';
+const HAIRLINE_TOP_SELECTORS = '.lux-hero__meta, .lux-ledger, .lux-info, .lux-cv__item, .lux-footer';
 const HAIRLINE_BOTTOM_SELECTORS = '.lux-ledger__row, .lux-stills__head, .lux-cv__item';
 const HEADER_SELECTOR = '.lux-header';
 const NAIL_SELECTOR = '[data-wax-nail]';
