@@ -339,6 +339,10 @@ img {
   margin: clamp(2rem, 4vh, 3.25rem) 0 0;
 }
 
+.lux-hero__plate-wrap .lux-caption {
+  margin-top: 1.3rem;
+}
+
 .lux-hero__medium {
   font-size: 0.8125rem;
   color: var(--ink);
@@ -347,13 +351,41 @@ img {
 .lux-hero__plate-btn {
   display: block;
   width: 100%;
-  overflow: hidden;
-  background: var(--surface);
   cursor: zoom-in;
 }
 
-.lux-hero__plate-img {
+/* A loose print: rough-edged paper sits outside the photograph, never over it.
+   Movement comes from src/lib/plate-touch.ts */
+.lux-hero__sheet {
+  position: relative;
+  isolation: isolate;
   display: block;
+  padding: 1.7%;
+}
+
+.lux-hero__sheet::before,
+.lux-hero__sheet::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+.lux-hero__sheet::before {
+  inset: 0;
+  z-index: -1;
+  background: url('/print-edge.svg') 0 0 / 100% 100% no-repeat;
+  filter: drop-shadow(0 1px 1.5px rgba(38, 30, 22, 0.24));
+}
+
+.lux-hero__sheet::after {
+  inset: 3% 2.5% 0;
+  z-index: -2;
+  background: rgba(38, 30, 22, 0.3);
+  filter: blur(20px);
+  transform: translate(var(--shade-x, 0px), calc(11px + var(--shade-y, 0px)));
+}
+
+.lux-hero__plate-img {
   width: 100%;
   height: auto;
 }
@@ -844,7 +876,6 @@ img {
     transform: none;
     transition: none;
   }
-  .lux-hero__plate-img,
   .lux-print__img {
     transition: none;
   }

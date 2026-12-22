@@ -139,16 +139,18 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 							data-lightbox-alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
 							aria-label="Inspect Untitled, 2021"
 						>
-							<Image
-								src={heroPlate}
-								alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
-								widths={[480, 800, 1100, 1440]}
-								sizes="(max-width: 960px) 92vw, 46vw"
-								loading="eager"
-								fetchpriority="high"
-								decoding="async"
-								class="lux-hero__plate-img"
-							/>
+							<span class="lux-hero__sheet">
+								<Image
+									src={heroPlate}
+									alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
+									widths={[480, 800, 1100, 1440]}
+									sizes="(max-width: 960px) 92vw, 46vw"
+									loading="eager"
+									fetchpriority="high"
+									decoding="async"
+									class="lux-hero__plate-img"
+								/>
+							</span>
 						</button>
 						<figcaption class="lux-caption">
 							<span class="lux-caption__title">Untitled, 2021</span>
@@ -386,6 +388,11 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 		</div>
 
 		<script>
+			import { mountPlateTouch } from '../lib/plate-touch';
+
+			const plate = document.querySelector<HTMLElement>('.lux-hero__plate-btn');
+			if (plate) mountPlateTouch(plate);
+
 			const modal = document.querySelector<HTMLElement>('[data-lux-modal]');
 			const modalTitle = document.querySelector<HTMLElement>('[data-lux-modal-title]');
 			const modalStage = document.querySelector<HTMLElement>('[data-lux-modal-stage]');
