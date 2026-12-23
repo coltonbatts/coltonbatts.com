@@ -454,6 +454,13 @@ video {
   background: #070706;
 }
 
+.cb-monitor__still-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
 .cb-monitor__still {
   width: 100%;
   height: 100%;
@@ -537,10 +544,10 @@ video {
   color: var(--screen-bg);
 }
 
-/* 3-channel switcher strip */
+/* 2-channel switcher strip */
 .cb-channels {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border: 1px solid var(--rule);
   border-top: 0;
 }
@@ -1656,7 +1663,7 @@ button.cb-brand-mark:hover {
   }
 
   .cb-channels {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     border-inline: 0;
   }
 

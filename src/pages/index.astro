@@ -11,6 +11,7 @@ import stillCotton from '../assets/art/19-thinking-about-cotton-candy.png';
 import stillPlaza from '../assets/art/10-montgomery-plaza.png';
 import logoNuuly from '../assets/brands/nuuly.png';
 import logoKateSpade from '../assets/brands/kate-spade.png';
+import posterSeeWhatIveDone from '../assets/home/see-what-ive-done.jpg';
 
 const playableBrands = [
 	{
@@ -212,7 +213,7 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 						</div>
 					</div>
 
-					<!-- Featured 3-Channel Screening Deck -->
+					<!-- Featured 2-Channel Screening Deck -->
 					<div class="cb-deck" data-stage>
 						<div class="cb-monitor">
 							<div class="cb-monitor__panel is-active" data-stage-panel="0">
@@ -230,27 +231,23 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 							</div>
 
 							<div class="cb-monitor__panel" data-stage-panel="1">
-								<video
-									class="cb-monitor__video"
-									src="/video-store/tour.mp4"
-									poster="/video-store/Compare.jpg"
-									muted
-									loop
-									playsinline
-									preload="none"
-									aria-label="Video Store studio tour"
-								></video>
-							</div>
-
-							<div class="cb-monitor__panel" data-stage-panel="2">
-								<Image
-									src={vcr.image.src}
-									alt={vcr.image.alt}
-									widths={[900, 1440]}
-									sizes="(max-width: 960px) 94vw, 1520px"
-									class="cb-monitor__still"
-									loading="lazy"
-								/>
+								<button
+									type="button"
+									class="cb-monitor__still-btn"
+									data-screen-vimeo="954043745"
+									data-screen-title="All Clean — See What I’ve Done"
+									data-screen-aspect="landscape"
+									aria-label="Screen All Clean — See What I’ve Done with sound"
+								>
+									<Image
+										src={posterSeeWhatIveDone}
+										alt="Title frame for All Clean — See What I’ve Done: bold red title over headlights on a dark road"
+										widths={[900, 1280]}
+										sizes="(max-width: 960px) 100vw, 1520px"
+										class="cb-monitor__still"
+										loading="lazy"
+									/>
+								</button>
 							</div>
 						</div>
 
@@ -280,7 +277,7 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 							</div>
 						</div>
 
-						<div class="cb-channels" role="tablist" aria-label="Featured work channels">
+						<div class="cb-channels" role="tablist" aria-label="Featured film switcher">
 							<button
 								type="button"
 								class="cb-channel"
@@ -308,39 +305,18 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 								role="tab"
 								aria-selected="false"
 								data-stage-tab="1"
-								data-name="Video Store"
-								data-spec="Local AI video studio · React, SQLite, FFmpeg"
-								data-cta="Screen full tour"
-								data-src="/video-store/tour.mp4"
-								data-poster="/video-store/Compare.jpg"
-								data-title="Video Store — Studio Tour"
+								data-name="See What I’ve Done"
+								data-spec="All Clean · Music video · Director · 03:39"
+								data-cta="Screen with sound"
+								data-vimeo="954043745"
+								data-title="All Clean — See What I’ve Done"
 								data-aspect="landscape"
 							>
 								<span>
-									<span class="cb-channel__name">Video Store</span>
-									<span class="cb-channel__desc">Self-built AI NLE</span>
+									<span class="cb-channel__name">See What I’ve Done</span>
+									<span class="cb-channel__desc">All Clean · Music video</span>
 								</span>
-								<span class="cb-channel__meta">00:30</span>
-							</button>
-
-							<button
-								type="button"
-								class="cb-channel"
-								role="tab"
-								aria-selected="false"
-								data-stage-tab="2"
-								data-name="VCR"
-								data-spec="Rust + Metal headless renderer · YAML to ProRes 4444"
-								data-cta="Watch demo"
-								data-vimeo="1166117135"
-								data-title="VCR — Motion Renderer Demo"
-								data-aspect="vertical"
-							>
-								<span>
-									<span class="cb-channel__name">VCR</span>
-									<span class="cb-channel__desc">Rust &amp; Metal renderer</span>
-								</span>
-								<span class="cb-channel__meta">ProRes 4444</span>
+								<span class="cb-channel__meta">03:39</span>
 							</button>
 						</div>
 					</div>
