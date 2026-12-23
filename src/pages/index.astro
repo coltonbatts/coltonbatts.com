@@ -866,27 +866,20 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 			</div>
 		</footer>
 
-		<!-- Obsidian Screening Room & Lightbox -->
-		<div class="cb-modal" data-modal role="dialog" aria-modal="true" aria-hidden="true">
-			<div class="cb-modal__bar">
-				<span class="cb-modal__title" data-modal-title></span>
-				<div class="cb-modal__bar-right">
-					<span class="cb-modal__hint" data-modal-hint>ESC to close</span>
-					<button type="button" class="cb-modal__close" data-modal-close>
-						<span>Close</span>
-						<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-					</button>
-				</div>
-			</div>
+		<!-- Pure-Black Screening Room & Lightbox -->
+		<div class="cb-modal" data-modal role="dialog" aria-modal="true" aria-hidden="true" aria-label="Screening room">
+			<button type="button" class="cb-modal__close" data-modal-close aria-label="Close screening room">
+				<span>Close</span>
+				<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+			</button>
 			<div class="cb-modal__stage" data-modal-stage></div>
 			<div class="cb-modal__foot" data-modal-foot hidden>
 				<button type="button" class="cb-modal__step" data-modal-step="-1" aria-label="Previous photograph">
 					<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12.5 8h-9M7.5 4l-4 4 4 4"/></svg>
-					<span>Prev</span>
 				</button>
+				<span class="cb-modal__caption" data-modal-caption></span>
 				<span data-modal-counter>1 / 4</span>
 				<button type="button" class="cb-modal__step" data-modal-step="1" aria-label="Next photograph">
-					<span>Next</span>
 					<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4"/></svg>
 				</button>
 			</div>
@@ -1044,13 +1037,12 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 			});
 
 			/* ----------------------------------------------------------------
-			 * Obsidian Screening Room & Gallery Lightbox
+			 * Pure-Black Screening Room & Gallery Lightbox
 			 * ---------------------------------------------------------------- */
 			const modal = document.querySelector<HTMLElement>('[data-modal]');
-			const modalTitle = document.querySelector<HTMLElement>('[data-modal-title]');
-			const modalHint = document.querySelector<HTMLElement>('[data-modal-hint]');
 			const modalStage = document.querySelector<HTMLElement>('[data-modal-stage]');
 			const modalFoot = document.querySelector<HTMLElement>('[data-modal-foot]');
+			const modalCaption = document.querySelector<HTMLElement>('[data-modal-caption]');
 			const modalCounter = document.querySelector<HTMLElement>('[data-modal-counter]');
 			const modalClose = document.querySelector<HTMLButtonElement>('[data-modal-close]');
 
@@ -1058,11 +1050,11 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 			let activeGalleryIndex: number | null = null;
 			let lastTrigger: HTMLElement | null = null;
 
-			function openModal(title: string, content: HTMLElement, trigger: HTMLElement | null, hint: string, showGalleryNav = false) {
-				if (!modal || !modalTitle || !modalStage) return;
+			function openModal(title: string, content: HTMLElement, trigger: HTMLElement | null, showGalleryNav = false) {
+				if (!modal || !modalStage) return;
 				lastTrigger = trigger;
-				modalTitle.textContent = title;
-				if (modalHint) modalHint.textContent = hint;
+				modal.setAttribute('aria-label', title || 'Screening room');
+				if (modalCaption) modalCaption.textContent = showGalleryNav ? title : '';
 				if (modalFoot) modalFoot.hidden = !showGalleryNav;
 				modalStage.replaceChildren(content);
 				modal.classList.add('is-open');
@@ -1106,7 +1098,7 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 				img.className = 'cb-modal__photo';
 
 				if (modalCounter) modalCounter.textContent = `${wrapped + 1} / ${galleryButtons.length}`;
-				openModal(title, img, trigger ?? lastTrigger, '← / → navigate · ESC close', true);
+				openModal(title, img, trigger ?? lastTrigger, true);
 			}
 
 			document.addEventListener('click', (e) => {
@@ -1123,6 +1115,21 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 					if (!id && !src) return;
 
 					activeGalleryIndex = null;
+
+					if (src) {
+						const video = document.createElement('video');
+						video.className = 'cb-modal__native-video';
+						video.src = src;
+						if (poster) video.poster = poster;
+						video.controls = true;
+						video.playsInline = true;
+						video.autoplay = true;
+						video.setAttribute('aria-label', title);
+						openModal(title, video, screenBtn, false);
+						video.play().catch(() => {});
+						return;
+					}
+
 					const wrap = document.createElement('div');
 					wrap.className =
 						aspect === 'vertical'
@@ -1131,26 +1138,12 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 								? 'cb-modal__video cb-modal__video--four-three'
 								: 'cb-modal__video';
 
-					if (src) {
-						const video = document.createElement('video');
-						video.src = src;
-						if (poster) video.poster = poster;
-						video.controls = true;
-						video.playsInline = true;
-						video.autoplay = true;
-						video.setAttribute('aria-label', title);
-						wrap.appendChild(video);
-						openModal(title, wrap, screenBtn, 'SPACE play/pause · ESC close', false);
-						video.play().catch(() => {});
-						return;
-					}
-
 					const iframe = document.createElement('iframe');
 					iframe.src = `https://player.vimeo.com/video/${id}?autoplay=1&dnt=1&title=0&byline=0&portrait=0`;
 					iframe.allow = 'autoplay; fullscreen; picture-in-picture';
 					iframe.title = title;
 					wrap.appendChild(iframe);
-					openModal(title, wrap, screenBtn, 'ESC to close', false);
+					openModal(title, wrap, screenBtn, false);
 					return;
 				}
 
@@ -1173,7 +1166,7 @@ const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 					img.src = src;
 					img.alt = alt;
 					img.className = 'cb-modal__photo';
-					openModal(title, img, photoBtn, 'ESC to close', false);
+					openModal(title, img, photoBtn, false);
 					return;
 				}
 
