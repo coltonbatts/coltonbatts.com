@@ -899,6 +899,68 @@ img {
   object-fit: contain;
 }
 
+/* ── Local AI Video Showcase ────────────────────────────────────────────── */
+.lux-local__intro {
+  max-width: 42rem;
+  margin-bottom: clamp(2rem, 4vw, 3rem);
+}
+
+.lux-local__heading {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: clamp(2rem, 3.6vw, 3.1rem);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.lux-local__heading em {
+  font-style: italic;
+}
+
+.lux-local__desc {
+  margin: 1rem 0 0;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  max-width: 54ch;
+}
+
+.lux-local__feature {
+  margin: 0;
+  max-width: 48rem;
+}
+
+.lux-local__frame {
+  background: #0c0c0b;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+}
+
+.lux-local__frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0c0c0b;
+}
+
+.lux-local__caption {
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin-top: 1rem;
+}
+
+.lux-local__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 1rem;
+}
+
 /* ── Subtle Scroll Settle ────────────────────────────────────────────────── */
 [data-lux-reveal] {
   opacity: 0;

@@ -13,30 +13,17 @@ import stillTertiary from '../assets/art/23-untitled-2021.png';
 
 const films = [
 	{
-		client: 'It’s All Over',
-		role: 'Director & Editor — Video Store',
-		year: '2026',
-		vimeoId: null as string | null,
-		videoSrc: '/video-store/its-all-over.mp4' as string | null,
-		poster: '/video-store/its-all-over.jpg' as string | null,
-		aspect: 'four-three' as const,
-	},
-	{
 		client: 'Shop with Google',
 		role: 'Lead Editor — 30+ campaign cuts',
 		year: '2023',
-		vimeoId: '1121660660' as string | null,
-		videoSrc: null as string | null,
-		poster: null as string | null,
+		vimeoId: '1121660660',
 		aspect: 'landscape' as const,
 	},
 	{
 		client: 'Nuuly',
 		role: 'Editor & Motion',
 		year: '2023',
-		vimeoId: '1122006774' as string | null,
-		videoSrc: null as string | null,
-		poster: null as string | null,
+		vimeoId: '1122006774',
 		aspect: 'landscape' as const,
 	},
 ];
@@ -114,6 +101,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 					<ul class="lux-nav__links">
 						<li><a href="#film">Film</a></li>
 						<li><a href="#tools">Tools</a></li>
+						<li><a href="#ai-video">AI Video</a></li>
 						<li><a href="#stills">Stills</a></li>
 						<li><a href="#information">Information</a></li>
 						<li><button type="button" class="lux-nav__wash" data-lux-wash>Wash</button></li>
@@ -184,9 +172,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 											<button
 												type="button"
 												class="lux-link"
-												data-screen-vimeo={film.vimeoId ?? undefined}
-												data-screen-src={film.videoSrc ?? undefined}
-												data-screen-poster={film.poster ?? undefined}
+												data-screen-vimeo={film.vimeoId}
 												data-screen-title={`${film.client} — ${film.year}`}
 												data-screen-aspect={film.aspect}
 											>
@@ -284,6 +270,55 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 									</article>
 								))}
 							</div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- Movement III.5 — Local AI Video -->
+			<section id="ai-video" class="lux-section" aria-labelledby="ai-video-heading">
+				<div class="lux-wrap">
+					<div class="lux-grid">
+						<div class="lux-rail">
+							<h2 id="ai-video-heading" class="lux-label">AI Video — Local</h2>
+						</div>
+
+						<div class="lux-content" data-lux-reveal>
+							<div class="lux-local__intro">
+								<h3 class="lux-local__heading">Generated locally, <em>cut like film.</em></h3>
+								<p class="lux-local__desc">
+									I make AI videos locally on my own Mac — running open-weight video models on local hardware, comparing takes side by side, and cutting the footage frame by frame.
+								</p>
+							</div>
+
+							<figure class="lux-local__feature">
+								<div class="lux-local__frame">
+									<video
+										controls
+										playsinline
+										preload="metadata"
+										poster="/video-store/its-all-over.jpg"
+										src="/video-store/its-all-over.mp4"
+										aria-label="It’s All Over — 4:3 short film"
+									></video>
+								</div>
+								<figcaption class="lux-caption lux-local__caption">
+									<div class="lux-local__meta">
+										<span class="lux-caption__title">It’s All Over</span>
+										<span>00:45 · 4:3 · Local AI video, 2026</span>
+									</div>
+									<button
+										type="button"
+										class="lux-link"
+										data-screen-src="/video-store/its-all-over.mp4"
+										data-screen-poster="/video-store/its-all-over.jpg"
+										data-screen-title="It’s All Over — 2026"
+										data-screen-aspect="four-three"
+									>
+										Screen ↗
+									</button>
+								</figcaption>
+							</figure>
 						</div>
 					</div>
 				</div>
