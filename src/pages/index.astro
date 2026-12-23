@@ -1,64 +1,121 @@
 ---
 import { Image } from 'astro:assets';
-import CrayonPack from '../components/CrayonPack.astro';
 import { site } from '../config';
 import { projects } from '../data/projects';
 import resume from '../data/resume_source.json';
-import '../styles/lux.css';
+import '../styles/editorial-v2.css';
 
-import heroPlate from '../assets/art/09-untitled-2021.png';
-import stillPrimary from '../assets/art/02-365-256.png';
-import stillSecondary from '../assets/art/19-thinking-about-cotton-candy.png';
-import stillTertiary from '../assets/art/23-untitled-2021.png';
+import stillSuburban from '../assets/art/01-untitled-2021.png';
+import stillLamp from '../assets/art/02-365-256.png';
+import stillCotton from '../assets/art/19-thinking-about-cotton-candy.png';
+import stillPlaza from '../assets/art/10-montgomery-plaza.png';
+import logoNuuly from '../assets/brands/nuuly.png';
+import logoKateSpade from '../assets/brands/kate-spade.png';
 
-const films = [
+const playableBrands = [
 	{
 		client: 'Shop with Google',
-		role: 'Lead Editor — 30+ campaign cuts',
+		role: 'Lead Editor — 30+ national campaign cuts across all aspect ratios',
 		year: '2023',
+		runtime: 'Commercial · Capture This',
 		vimeoId: '1121660660',
 		aspect: 'landscape' as const,
 	},
 	{
 		client: 'Nuuly',
-		role: 'Editor & Motion',
+		role: 'Editor, Motion & Prop Design — Commercial campaign',
 		year: '2023',
+		runtime: 'Commercial · Capture This',
 		vimeoId: '1122006774',
 		aspect: 'landscape' as const,
 	},
 ];
 
-// Credits with no public cut to screen. Move one into `films` once it has a Vimeo ID.
-const credits = [
-	{ client: 'Under Armour', role: 'Brand training series', year: '2022' },
-	{ client: 'Kate Spade', role: 'Motion systems', year: '2023' },
+const additionalCredits = [
+	{
+		client: 'Under Armour',
+		detail: 'Lead Editor — “New Rollout” national brand training series',
+		year: '2022',
+	},
+	{
+		client: 'Kate Spade',
+		detail: 'Motion Systems — Stylized After Effects title & social packages',
+		year: '2023',
+	},
+	{
+		client: 'All Clean — “See What I’ve Done”',
+		detail: 'Director — Music video featured on Post-Punk.com',
+		year: 'Music Video',
+	},
+];
+
+const byName = new Map(projects.map((p) => [p.name, p]));
+const videoStore = byName.get('Video Store')!;
+const vcr = byName.get('VCR')!;
+const colorWizard = byName.get('ColorWizard')!;
+const burnrate = byName.get('Burnrate')!;
+const fieldwork = byName.get('FIELDWORK')!;
+
+const studioIndex = [
+	{
+		name: 'MagpieApp',
+		description: 'Offline desktop engine turning photographs into DMC thread-matched hand-embroidery blueprints.',
+		spec: 'Tauri, Rust',
+		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/MagpieApp' }],
+	},
+	{
+		name: 'Magpie’s Tarot',
+		description: 'Interactive tarot table built around the Pamela Colman Smith deck for daily cards and full spreads.',
+		spec: 'React, TypeScript',
+		links: [
+			{ label: 'Launch', href: 'https://magpietarot.vercel.app/' },
+			{ label: 'GitHub', href: 'https://github.com/coltonbatts/TAROT' },
+		],
+	},
+	{
+		name: 'Capture This Coffee',
+		description: 'Live crew intake and barista batching workflow built for high-tempo commercial production sets.',
+		spec: 'Web application',
+		links: [{ label: 'Live', href: 'https://coffee.capturethis.com' }],
+	},
 ];
 
 const stills = [
 	{
-		src: stillPrimary,
+		src: stillSuburban,
+		plate: 'Plate I',
+		title: 'Suburban Gothic',
+		year: '2021',
+		alt: 'A dark house at night; one window glows red, a white cloth form hangs in the yard.',
+		slot: 'a',
+	},
+	{
+		src: stillLamp,
+		plate: 'Plate II',
 		title: '365 / 256',
 		year: '2021',
 		alt: 'A street lamp with a red bulb on a foggy night, a draped white cloth figure standing beneath it.',
-		slot: 'primary',
+		slot: 'b',
 	},
 	{
-		src: stillSecondary,
+		src: stillCotton,
+		plate: 'Plate III',
 		title: 'Thinking About Cotton Candy',
 		year: '2022',
 		alt: 'A figure in violet smoke suspended in a foggy field beside a transmission tower.',
-		slot: 'secondary',
+		slot: 'c',
 	},
 	{
-		src: stillTertiary,
-		title: 'Untitled',
+		src: stillPlaza,
+		plate: 'Plate IV',
+		title: 'Montgomery Plaza',
 		year: '2021',
-		alt: 'Monochrome photograph of a figure with outstretched arms and a cloud of white smoke.',
-		slot: 'tertiary',
+		alt: 'A white cloth figure beneath a crescent moon with red Montgomery Plaza neon signage below.',
+		slot: 'd',
 	},
 ];
 
-const pageTitle = `${site.title} — Film, Motion & Software`;
+const pageTitle = `${site.title} — Video Editor, Motion Designer & Toolmaker`;
 ---
 
 <!doctype html>
@@ -66,278 +123,642 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="theme-color" content="#F8F6F1" />
 		<meta name="description" content={site.description} />
 		<link rel="icon" type="image/png" href="/favicon-custom.png" />
 		<link rel="apple-touch-icon" href="/favicon-custom.png" />
 
 		<link rel="preload" href="/fonts/InstrumentSerif-Regular.woff2" as="font" type="font/woff2" crossorigin />
 		<link rel="preload" href="/fonts/InstrumentSerif-Italic.woff2" as="font" type="font/woff2" crossorigin />
-		<link rel="preload" href="/fonts/Inter-Variable.woff2" as="font" type="font/woff2" crossorigin />
+		<link rel="preload" href="/fonts/InstrumentSans.woff2" as="font" type="font/woff2" crossorigin />
+		<link rel="preload" href="/fonts/IBMPlexMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
 
-		<!-- Open Graph -->
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content={Astro.url} />
 		<meta property="og:title" content={pageTitle} />
 		<meta property="og:description" content={site.description} />
 		<meta property="og:image" content={new URL('/card.jpg', Astro.url)} />
 
-		<!-- Twitter -->
-		<meta property="twitter:card" content="summary_large_image" />
-		<meta property="twitter:url" content={Astro.url} />
-		<meta property="twitter:title" content={pageTitle} />
-		<meta property="twitter:description" content={site.description} />
-		<meta property="twitter:image" content={new URL('/card.jpg', Astro.url)} />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:title" content={pageTitle} />
+		<meta name="twitter:description" content={site.description} />
+		<meta name="twitter:image" content={new URL('/card.jpg', Astro.url)} />
 
 		<title>{pageTitle}</title>
 	</head>
 
 	<body>
-		<a class="lux-skip" href="#main">Skip to content</a>
+		<a class="cb-skip" href="#main">Skip to content</a>
 
-		<header class="lux-header">
-			<div class="lux-wrap">
-				<nav class="lux-nav" aria-label="Primary">
-					<a href="/" class="lux-brand">Colton Batts</a>
-					<ul class="lux-nav__links">
-						<li><a href="#film">Film</a></li>
-						<li><a href="#tools">Tools</a></li>
-						<li><a href="#ai-video">AI Video</a></li>
-						<li><a href="#stills">Stills</a></li>
-						<li><a href="#information">Information</a></li>
-						<li><button type="button" class="lux-nav__wash" data-lux-wash>Wash</button></li>
+		<header class="cb-header">
+			<div class="cb-wrap">
+				<nav class="cb-nav" aria-label="Primary">
+					<div class="cb-brand-wrap">
+						<a href="#top" class="cb-brand">Colton Batts</a>
+						<span class="cb-clock" data-ftw-clock aria-label="Fort Worth local time">FTW --:-- CT</span>
+					</div>
+
+					<ul class="cb-nav__links">
+						<li><a href="#brands">Brands</a></li>
+						<li><a href="#instruments">Instruments</a></li>
+						<li><a href="#photographs">Photographs</a></li>
+						<li><a href="#about">About</a></li>
 					</ul>
+
+					<a href="#about" class="cb-nav__cta">
+						<span class="cb-dot" aria-hidden="true"></span>
+						<span>Available for hire</span>
+					</a>
 				</nav>
 			</div>
 		</header>
 
 		<main id="main">
-			<!-- Movement I — Opening -->
-			<section class="lux-hero">
-				<div class="lux-wrap">
-					<h1 class="lux-hero__statement">
-						Video editor and motion designer{' '}<br />who <em>builds the tools.</em>
+			<!-- Cover — Monumental Typographic Lockup -->
+			<section id="top" class="cb-cover">
+				<div class="cb-wrap">
+					<h1 class="cb-cover__display">
+						Commercial editor.<br /><em>Independent toolmaker.</em>
 					</h1>
 
-					<div class="lux-hero__meta">
-						<span>Fort Worth, Texas — Available for full-time roles &amp; select commissions</span>
-						<a class="lux-link" href={`mailto:${site.email}`}>{site.email}</a>
+					<div class="cb-cover__bar">
+						<div class="cb-cover__cell">
+							<p class="cb-cover__lead">
+								<span class="cb-cover__line">15+ years in commercial video and design for major brands.</span>
+								<span class="cb-cover__line">Now exploring local AI video and building the software I work with.</span>
+								<span class="cb-cover__line cb-cover__line--end">Based in Fort Worth, Texas.</span>
+							</p>
+						</div>
+
+						<div class="cb-cover__cell">
+							<p class="cb-cover__avail">
+								Available for full-time roles on creative-tools teams and select commercial editing, motion, or creative-technology commissions.
+							</p>
+						</div>
+
+						<div class="cb-cover__cell cb-cover__links">
+							<a class="cb-ed-link" href={`mailto:${site.email}`}>
+								<span>{site.email}</span>
+								<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+							</a>
+							<a class="cb-ed-link cb-ed-link--muted" href="/resume/Colton_Batts_Resume.pdf">
+								<span>Résumé PDF</span>
+								<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+							</a>
+							<a class="cb-ed-link cb-ed-link--muted" href={site.github} target="_blank" rel="noopener noreferrer">
+								<span>GitHub</span>
+								<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+							</a>
+						</div>
 					</div>
 
-					<figure class="lux-hero__plate-wrap">
-						<button
-							type="button"
-							class="lux-hero__plate-btn"
-							data-lightbox-src={heroPlate.src}
-							data-lightbox-title="Untitled, 2021. Photograph, composited. No AI."
-							data-lightbox-alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
-							aria-label="Inspect Untitled, 2021"
-						>
-							<span class="lux-hero__sheet">
+					<!-- Featured 3-Channel Screening Deck -->
+					<div class="cb-deck" data-stage>
+						<div class="cb-monitor">
+							<div class="cb-monitor__panel is-active" data-stage-panel="0">
+								<video
+									class="cb-monitor__video cb-monitor__video--contain"
+									src="/video-store/its-all-over.mp4"
+									poster="/video-store/its-all-over.jpg"
+									muted
+									loop
+									playsinline
+									autoplay
+									preload="metadata"
+									aria-label="It’s All Over preview"
+								></video>
+							</div>
+
+							<div class="cb-monitor__panel" data-stage-panel="1">
+								<video
+									class="cb-monitor__video"
+									src="/video-store/tour.mp4"
+									poster="/video-store/Compare.jpg"
+									muted
+									loop
+									playsinline
+									preload="none"
+									aria-label="Video Store studio tour"
+								></video>
+							</div>
+
+							<div class="cb-monitor__panel" data-stage-panel="2">
 								<Image
-									src={heroPlate}
-									alt="A woman in a dark dress floats above a grassy hill, struck by a bolt of lightning under a red night sky full of stars."
-									widths={[480, 800, 1100, 1440]}
-									sizes="(max-width: 960px) 92vw, 46vw"
-									loading="eager"
-									fetchpriority="high"
-									decoding="async"
-									class="lux-hero__plate-img"
+									src={vcr.image.src}
+									alt={vcr.image.alt}
+									widths={[900, 1440]}
+									sizes="(max-width: 960px) 94vw, 1520px"
+									class="cb-monitor__still"
+									loading="lazy"
 								/>
-							</span>
-						</button>
-						<figcaption class="lux-caption">
-							<span class="lux-caption__title">Untitled, 2021</span>
-							<span class="lux-hero__medium">Photograph, composited. No AI.</span>
-						</figcaption>
-					</figure>
+							</div>
+						</div>
+
+						<div class="cb-transport">
+							<div class="cb-transport__meta">
+								<span class="cb-transport__title" data-stage-name>It’s All Over</span>
+								<span class="cb-transport__spec" data-stage-spec>4:3 short film · 00:45 · Directed &amp; cut in Video Store</span>
+							</div>
+
+							<div class="cb-transport__actions">
+								<button type="button" class="cb-transport__btn" data-stage-toggle aria-label="Pause preview">
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3" width="3" height="10"/><rect x="9" y="3" width="3" height="10"/></svg>
+									<span data-stage-toggle-label>Pause</span>
+								</button>
+								<button
+									type="button"
+									class="cb-transport__btn cb-transport__btn--play"
+									data-stage-screen
+									data-screen-src="/video-store/its-all-over.mp4"
+									data-screen-poster="/video-store/its-all-over.jpg"
+									data-screen-title="It’s All Over — 2026"
+									data-screen-aspect="four-three"
+								>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2L12.5 8l-8 4.8V3.2z"/></svg>
+									<span data-stage-cta>Screen with sound</span>
+								</button>
+							</div>
+						</div>
+
+						<div class="cb-channels" role="tablist" aria-label="Featured work channels">
+							<button
+								type="button"
+								class="cb-channel"
+								role="tab"
+								aria-selected="true"
+								data-stage-tab="0"
+								data-name="It’s All Over"
+								data-spec="4:3 short film · 00:45 · Directed & cut in Video Store"
+								data-cta="Screen with sound"
+								data-src="/video-store/its-all-over.mp4"
+								data-poster="/video-store/its-all-over.jpg"
+								data-title="It’s All Over — 2026"
+								data-aspect="four-three"
+							>
+								<span>
+									<span class="cb-channel__name">It’s All Over</span>
+									<span class="cb-channel__desc">Original 4:3 short film</span>
+								</span>
+								<span class="cb-channel__meta">00:45</span>
+							</button>
+
+							<button
+								type="button"
+								class="cb-channel"
+								role="tab"
+								aria-selected="false"
+								data-stage-tab="1"
+								data-name="Video Store"
+								data-spec="Local AI video studio · React, SQLite, FFmpeg"
+								data-cta="Screen full tour"
+								data-src="/video-store/tour.mp4"
+								data-poster="/video-store/Compare.jpg"
+								data-title="Video Store — Studio Tour"
+								data-aspect="landscape"
+							>
+								<span>
+									<span class="cb-channel__name">Video Store</span>
+									<span class="cb-channel__desc">Self-built AI NLE</span>
+								</span>
+								<span class="cb-channel__meta">00:30</span>
+							</button>
+
+							<button
+								type="button"
+								class="cb-channel"
+								role="tab"
+								aria-selected="false"
+								data-stage-tab="2"
+								data-name="VCR"
+								data-spec="Rust + Metal headless renderer · YAML to ProRes 4444"
+								data-cta="Watch demo"
+								data-vimeo="1166117135"
+								data-title="VCR — Motion Renderer Demo"
+								data-aspect="vertical"
+							>
+								<span>
+									<span class="cb-channel__name">VCR</span>
+									<span class="cb-channel__desc">Rust &amp; Metal renderer</span>
+								</span>
+								<span class="cb-channel__meta">ProRes 4444</span>
+							</button>
+						</div>
+					</div>
 				</div>
 			</section>
 
-			<!-- Movement II — Selected Film -->
-			<section id="film" class="lux-section" aria-labelledby="film-heading">
-				<div class="lux-wrap">
-					<div class="lux-grid">
-						<div class="lux-rail">
-							<h2 id="film-heading" class="lux-label">Selected Film</h2>
+			<!-- Brands & Commercial -->
+			<section id="brands" class="cb-section" aria-labelledby="brands-heading">
+				<div class="cb-wrap">
+					<div class="cb-section__head">
+						<h2 id="brands-heading" class="cb-section__title">Brands</h2>
+						<div class="cb-section__aside">
+							<p class="cb-section__note">
+								National commercial campaigns and motion systems, cut end to end from proxy to finish.
+							</p>
 						</div>
+					</div>
 
-						<div class="lux-content" data-lux-reveal>
-							<ol class="lux-ledger">
-								{films.map((film) => (
-									<li class="lux-ledger__row">
-										<h3 class="lux-ledger__title">{film.client}</h3>
-										<span class="lux-ledger__role">{film.role}</span>
-										<span class="lux-ledger__year">{film.year}</span>
-										<div class="lux-ledger__actions">
+					<!-- Restrained 4-brand emblem strip -->
+					<ul class="cb-brand-strip" aria-label="Selected client brands">
+						<li class="cb-brand-strip__cell">
+							<button
+								type="button"
+								class="cb-brand-mark cb-brand-mark--google"
+								data-screen-vimeo="1121660660"
+								data-screen-title="Shop with Google — 2023"
+								data-screen-aspect="landscape"
+								aria-label="Screen Shop with Google campaign"
+							>
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133c-1.147 1.147-2.933 2.4-6.053 2.4c-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0C5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36c2.16-2.16 2.84-5.213 2.84-7.667c0-.76-.053-1.467-.173-2.053z"/></svg>
+								<span>Google</span>
+							</button>
+						</li>
+						<li class="cb-brand-strip__cell">
+							<button
+								type="button"
+								class="cb-brand-mark cb-brand-mark--nuuly"
+								data-screen-vimeo="1122006774"
+								data-screen-title="Nuuly — 2023"
+								data-screen-aspect="landscape"
+								aria-label="Screen Nuuly campaign"
+							>
+								<Image src={logoNuuly} alt="Nuuly" widths={[220]} quality={95} />
+							</button>
+						</li>
+						<li class="cb-brand-strip__cell">
+							<span class="cb-brand-mark cb-brand-mark--ua" aria-label="Under Armour">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.954 12a17 17 0 0 1-.324.233c-.826.585-2.023.985-3.58.985h-.104c-1.556 0-2.755-.4-3.58-.985L8.042 12q.133-.099.324-.234c.825-.584 2.024-.985 3.58-.985h.104c1.557 0 2.756.401 3.58.985q.192.134.325.234M24 7.181s-.709-.541-2.95-1.365c-1.968-.721-3.452-.883-3.452-.883l.006 4.243c0 .598-.162 1.143-.618 1.765c-1.672-.61-3.254-.985-4.981-.985c-1.728 0-3.308.375-4.98.985c-.457-.619-.62-1.168-.62-1.765l.007-4.243s-1.494.16-3.463.883C.709 6.642 0 7.181 0 7.181c.093 1.926 1.78 3.638 4.435 4.820C1.777 13.180.090 14.887 0 16.818c0 0 .709.54 2.949 1.365c1.968.721 3.453.883 3.453.883l-.007-4.244c0-.597.164-1.143.619-1.764c1.672.61 3.252.983 4.98.983c1.727 0 3.309-.374 4.98-.983c.457.62.62 1.167.62 1.764l-.006 4.244s1.484-.16 3.452-.883c2.241-.826 2.95-1.365 2.95-1.365c-.093-1.927-1.78-3.640-4.435-4.819c2.657-1.182 4.343-2.888 4.435-4.820"/></svg>
+							</span>
+						</li>
+						<li class="cb-brand-strip__cell">
+							<span class="cb-brand-mark cb-brand-mark--ks" aria-label="Kate Spade New York">
+								<Image src={logoKateSpade} alt="Kate Spade New York" widths={[240]} quality={95} />
+							</span>
+						</li>
+					</ul>
+
+					<div class="cb-film-layout">
+						<div>
+							<ol class="cb-ledger">
+								{playableBrands.map((film, idx) => (
+									<li
+										class={`cb-ledger__row ${idx === 0 ? 'is-previewed' : ''}`}
+										data-film-row={idx}
+										data-film-title={film.client}
+										data-film-role={film.role}
+										data-film-year={film.year}
+										data-film-runtime={film.runtime}
+										data-film-vimeo={film.vimeoId}
+										data-film-aspect={film.aspect}
+									>
+										<h3 class="cb-ledger__title">{film.client}</h3>
+										<div class="cb-ledger__role">
+											{film.role}
+											<span class="cb-ledger__year">{film.year} · {film.runtime}</span>
+										</div>
+										<div class="cb-ledger__actions">
 											<button
 												type="button"
-												class="lux-link"
+												class="cb-ed-link cb-ed-link--mono"
 												data-screen-vimeo={film.vimeoId}
 												data-screen-title={`${film.client} — ${film.year}`}
 												data-screen-aspect={film.aspect}
 											>
-												Screen ↗
+												<span>Screen</span>
+												<svg class="cb-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.5L12 8l-7 4.5v-9z"/></svg>
 											</button>
 										</div>
 									</li>
 								))}
 							</ol>
 
-							<div class="lux-credits">
-								<h3 class="lux-credits__label">Also edited for</h3>
-								<ul class="lux-credits__list">
-									{credits.map((credit) => (
-										<li>
-											<span class="lux-credits__client">{credit.client}</span>
-											<span>{credit.role}, {credit.year}</span>
+							<div class="cb-credits">
+								<h3 class="cb-subhead">Selected credits</h3>
+								<ol class="cb-credits__list">
+									{additionalCredits.map((credit) => (
+										<li class="cb-credits__row">
+											<span class="cb-credits__client">{credit.client}</span>
+											<span class="cb-credits__detail">{credit.detail}</span>
+											<span class="cb-credits__year">{credit.year}</span>
 										</li>
 									))}
-								</ul>
-							</div>
-
-							<div class="lux-ledger__foot">
-								<span>Capture This Agency &amp; direct commissions</span>
+								</ol>
 							</div>
 						</div>
-					</div>
-				</div>
-			</section>
 
-			<!-- Movement III — Tools -->
-			<section id="tools" class="lux-section" aria-labelledby="tools-heading">
-				<div class="lux-wrap">
-					<div class="lux-grid">
-						<div class="lux-rail">
-							<h2 id="tools-heading" class="lux-label">Tools</h2>
-						</div>
-
-						<div class="lux-content">
-							<div class="lux-instruments">
-								{projects.map((item) => (
-									<article class="lux-instrument" data-lux-reveal>
-										<!-- Same frame classes as the Stills, so the wax engine treats it as a mounted print -->
-										<figure class="lux-print lux-instrument__plate">
-											<button
-												type="button"
-												class="lux-print__trigger"
-												data-lightbox-src={item.image.src.src}
-												data-lightbox-title={item.name}
-												data-lightbox-alt={item.image.alt}
-												aria-label={`Enlarge ${item.name}`}
-											>
-												<Image
-													src={item.image.src}
-													alt={item.image.alt}
-													widths={[480, 800, 1200]}
-													sizes="(max-width: 960px) 92vw, 34vw"
-													class="lux-print__img"
-												/>
-											</button>
-										</figure>
-
-										<div class="lux-instrument__head">
-											<h3 class="lux-instrument__name">{item.name}</h3>
-											<span class="lux-instrument__spec">{item.spec}</span>
-										</div>
-
-										<p class="lux-instrument__desc">{item.description}</p>
-
-										<div class="lux-instrument__links">
-											{item.film && (
-												<button
-													type="button"
-													class="lux-link"
-													data-screen-vimeo={item.film.vimeoId}
-													data-screen-src={item.film.videoSrc}
-													data-screen-poster={item.film.poster}
-													data-screen-title={item.film.title ?? `${item.name} — Film`}
-													data-screen-aspect={item.film.aspect}
-												>
-													Film ↗
-												</button>
-											)}
-											{item.links.map((link) => (
-												<a
-													class="lux-link lux-link--muted"
-													href={link.href}
-													target="_blank"
-													rel="noopener noreferrer"
-												>
-													{link.label} ↗
-												</a>
-											))}
-										</div>
-									</article>
-								))}
-							</div>
-						</div>
-					</div>
-				</div>
-			</section>
-
-			<!-- Movement III.5 — Local AI Video -->
-			<section id="ai-video" class="lux-section" aria-labelledby="ai-video-heading">
-				<div class="lux-wrap">
-					<div class="lux-grid">
-						<div class="lux-rail">
-							<h2 id="ai-video-heading" class="lux-label">AI Video — Local</h2>
-						</div>
-
-						<div class="lux-content" data-lux-reveal>
-							<div class="lux-local__intro">
-								<h3 class="lux-local__heading">Generated locally, <em>cut like film.</em></h3>
-								<p class="lux-local__desc">
-									I make AI videos locally on my own Mac — running open-weight video models on local hardware, comparing takes side by side, and cutting the footage frame by frame.
-								</p>
-							</div>
-
-							<figure class="lux-local__feature">
-								<div class="lux-local__frame">
-									<video
-										controls
-										playsinline
-										preload="metadata"
-										poster="/video-store/its-all-over.jpg"
-										src="/video-store/its-all-over.mp4"
-										aria-label="It’s All Over — 4:3 short film"
-									></video>
-								</div>
-								<figcaption class="lux-caption lux-local__caption">
-									<div class="lux-local__meta">
-										<span class="lux-caption__title">It’s All Over</span>
-										<span>00:45 · 4:3 · Local AI video, 2026</span>
+						<!-- Sticky Hover Screening Slate (Desktop) -->
+						<aside class="cb-film-monitor" aria-label="Selected brand preview">
+							<button
+								type="button"
+								class="cb-film-monitor__screen cb-film-monitor__trigger"
+								data-film-screen
+								data-screen-vimeo={playableBrands[0].vimeoId}
+								data-screen-title={`${playableBrands[0].client} — ${playableBrands[0].year}`}
+								data-screen-aspect={playableBrands[0].aspect}
+								aria-label={`Screen ${playableBrands[0].client}`}
+							>
+								<div class="cb-film-monitor__slate">
+									<div class="cb-film-monitor__slate-top">
+										<span>Screening Slate</span>
+										<span>{playableBrands[0].year}</span>
 									</div>
-									<button
-										type="button"
-										class="lux-link"
-										data-screen-src="/video-store/its-all-over.mp4"
-										data-screen-poster="/video-store/its-all-over.jpg"
-										data-screen-title="It’s All Over — 2026"
-										data-screen-aspect="four-three"
-									>
-										Screen ↗
-									</button>
-								</figcaption>
-							</figure>
-						</div>
+									<div>
+										<div class="cb-film-monitor__slate-title">{playableBrands[0].client}</div>
+										<div class="cb-film-monitor__slate-role">{playableBrands[0].role}</div>
+									</div>
+									<div class="cb-film-monitor__slate-top">
+										<span>{playableBrands[0].runtime}</span>
+										<span>Play HD ▶</span>
+									</div>
+								</div>
+							</button>
+							<div class="cb-film-monitor__foot">
+								<span data-film-foot-title>{playableBrands[0].client}</span>
+								<span data-film-foot-meta>{playableBrands[0].runtime}</span>
+							</div>
+						</aside>
 					</div>
 				</div>
 			</section>
 
-			<!-- Movement IV — Stills (Curated Gallery Wall) -->
-			<section id="stills" class="lux-section" aria-labelledby="stills-heading">
-				<div class="lux-wrap">
-					<div class="lux-stills__head">
-						<h2 id="stills-heading" class="lux-label">Stills — Fort Worth</h2>
-						<span class="lux-label">2021–2022</span>
+			<!-- Instruments & Software -->
+			<section id="instruments" class="cb-section" aria-labelledby="instruments-heading">
+				<div class="cb-wrap">
+					<div class="cb-section__head">
+						<h2 id="instruments-heading" class="cb-section__title">Instruments</h2>
+						<div class="cb-section__aside">
+							<p class="cb-section__note">
+								Local-first software built for real creative workflows when nothing off the shelf fits the edit.
+							</p>
+							<a class="cb-ed-link cb-ed-link--mono" href={site.github} target="_blank" rel="noopener noreferrer">
+								<span>All repositories</span>
+								<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+							</a>
+						</div>
 					</div>
 
-					<div class="lux-stills__wall">
-						{stills.map((piece) => (
-							<figure class={`lux-print lux-print--${piece.slot}`} data-lux-reveal>
+					<!-- Spread A: Video Store Hero Monograph -->
+					<article class="cb-spread-hero">
+						<div class="cb-spread-hero__media">
+							<button
+								type="button"
+								class="cb-plate"
+								data-lightbox-src={videoStore.image.src.src}
+								data-lightbox-title={videoStore.name}
+								data-lightbox-alt={videoStore.image.alt}
+								aria-label="Inspect Video Store dual-take comparison"
+							>
+								<Image
+									src={videoStore.image.src}
+									alt={videoStore.image.alt}
+									widths={[720, 1280]}
+									sizes="(max-width: 1040px) 94vw, 54vw"
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+						</div>
+
+						<div class="cb-spread-hero__body">
+							<div>
+								<h3 class="cb-instrument__title">{videoStore.name}</h3>
+								<span class="cb-instrument__spec">React · TypeScript · SQLite · Python · FFmpeg</span>
+								<p class="cb-instrument__desc">
+									An AI video studio built around the way an editor actually cuts. Render takes locally on Apple Silicon, play two takes on the same clock to catch the frame a gesture breaks, and search thousands of shots without leaving the timeline.
+								</p>
+
+								<div class="cb-specs-strip">
+									<div class="cb-specs-strip__cell">
+										<span class="cb-specs-strip__val">32 ms</span>
+										<span class="cb-specs-strip__key">Median search / 10k assets</span>
+									</div>
+									<div class="cb-specs-strip__cell">
+										<span class="cb-specs-strip__val">1m 36s</span>
+										<span class="cb-specs-strip__key">Local LTX-2.5 render (M1 Max)</span>
+									</div>
+								</div>
+							</div>
+
+							<div class="cb-action-row">
+								<a class="cb-ed-link" href="/video-store/">
+									<span>Read full case study</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4"/></svg>
+								</a>
 								<button
 									type="button"
-									class="lux-print__trigger"
+									class="cb-ed-link cb-ed-link--muted"
+									data-screen-src="/video-store/its-all-over.mp4"
+									data-screen-poster="/video-store/its-all-over.jpg"
+									data-screen-title="It’s All Over — Video Store"
+									data-screen-aspect="four-three"
+								>
+									<span>Watch short film</span>
+								</button>
+								<a class="cb-ed-link cb-ed-link--muted" href={videoStore.links[0].href} target="_blank" rel="noopener noreferrer">
+									<span>GitHub</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+								</a>
+							</div>
+						</div>
+					</article>
+
+					<!-- Spread B: 60/40 — VCR + ColorWizard -->
+					<div class="cb-spread-pair cb-spread-pair--6040">
+						<article class="cb-spread-col">
+							<button
+								type="button"
+								class="cb-plate"
+								data-lightbox-src={vcr.image.src.src}
+								data-lightbox-title={vcr.name}
+								data-lightbox-alt={vcr.image.alt}
+								aria-label={`Inspect ${vcr.name}`}
+							>
+								<Image
+									src={vcr.image.src}
+									alt={vcr.image.alt}
+									widths={[640, 1180]}
+									sizes="(max-width: 1040px) 94vw, 56vw"
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+							<div class="cb-spread-col__head">
+								<h3 class="cb-spread-col__title">{vcr.name}</h3>
+								<span class="cb-spread-col__spec">{vcr.spec}</span>
+							</div>
+							<p class="cb-spread-col__desc">{vcr.description}</p>
+							<div class="cb-action-row">
+								<button
+									type="button"
+									class="cb-ed-link"
+									data-screen-vimeo="1166117135"
+									data-screen-title="VCR — Motion Renderer Demo"
+									data-screen-aspect="vertical"
+								>
+									<span>Watch demo</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.5L12 8l-7 4.5v-9z"/></svg>
+								</button>
+								<a class="cb-ed-link cb-ed-link--muted" href={vcr.links[0].href} target="_blank" rel="noopener noreferrer">
+									<span>GitHub</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+								</a>
+							</div>
+						</article>
+
+						<article class="cb-spread-col">
+							<button
+								type="button"
+								class="cb-plate"
+								data-lightbox-src={colorWizard.image.src.src}
+								data-lightbox-title={colorWizard.name}
+								data-lightbox-alt={colorWizard.image.alt}
+								aria-label={`Inspect ${colorWizard.name}`}
+							>
+								<Image
+									src={colorWizard.image.src}
+									alt={colorWizard.image.alt}
+									widths={[540, 960]}
+									sizes="(max-width: 1040px) 94vw, 38vw"
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+							<div class="cb-spread-col__head">
+								<h3 class="cb-spread-col__title">{colorWizard.name}</h3>
+								<span class="cb-spread-col__spec">{colorWizard.spec}</span>
+							</div>
+							<p class="cb-spread-col__desc">{colorWizard.description}</p>
+							<div class="cb-action-row">
+								{colorWizard.links.map((link, i) => (
+									<a
+										class={`cb-ed-link ${i > 0 ? 'cb-ed-link--muted' : ''}`}
+										href={link.href}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										<span>{link.label}</span>
+										<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+									</a>
+								))}
+							</div>
+						</article>
+					</div>
+
+					<!-- Spread C: 40/60 — Burnrate + FIELDWORK -->
+					<div class="cb-spread-pair cb-spread-pair--4060">
+						<article class="cb-spread-col">
+							<button
+								type="button"
+								class="cb-plate"
+								data-lightbox-src={burnrate.image.src.src}
+								data-lightbox-title={burnrate.name}
+								data-lightbox-alt={burnrate.image.alt}
+								aria-label={`Inspect ${burnrate.name}`}
+							>
+								<Image
+									src={burnrate.image.src}
+									alt={burnrate.image.alt}
+									widths={[540, 960]}
+									sizes="(max-width: 1040px) 94vw, 38vw"
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+							<div class="cb-spread-col__head">
+								<h3 class="cb-spread-col__title">{burnrate.name}</h3>
+								<span class="cb-spread-col__spec">{burnrate.spec}</span>
+							</div>
+							<p class="cb-spread-col__desc">{burnrate.description}</p>
+							<div class="cb-action-row">
+								<a class="cb-ed-link" href={burnrate.links[0].href} target="_blank" rel="noopener noreferrer">
+									<span>GitHub</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+								</a>
+							</div>
+						</article>
+
+						<article class="cb-spread-col">
+							<button
+								type="button"
+								class="cb-plate"
+								data-lightbox-src={fieldwork.image.src.src}
+								data-lightbox-title={fieldwork.name}
+								data-lightbox-alt={fieldwork.image.alt}
+								aria-label={`Inspect ${fieldwork.name}`}
+							>
+								<Image
+									src={fieldwork.image.src}
+									alt={fieldwork.image.alt}
+									widths={[640, 1180]}
+									sizes="(max-width: 1040px) 94vw, 56vw"
+									loading="lazy"
+									decoding="async"
+								/>
+							</button>
+							<div class="cb-spread-col__head">
+								<h3 class="cb-spread-col__title">{fieldwork.name}</h3>
+								<span class="cb-spread-col__spec">{fieldwork.spec}</span>
+							</div>
+							<p class="cb-spread-col__desc">{fieldwork.description}</p>
+							<div class="cb-action-row">
+								<a class="cb-ed-link" href={fieldwork.links[0].href} target="_blank" rel="noopener noreferrer">
+									<span>GitHub</span>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4.5 11.5L11.5 4.5M5.5 4.5h6v6"/></svg>
+								</a>
+							</div>
+						</article>
+					</div>
+
+					<!-- Also Built -->
+					<div class="cb-index">
+						<h3 class="cb-subhead">Also built</h3>
+						<ol class="cb-index__list">
+							{studioIndex.map((item) => (
+								<li class="cb-index__row">
+									<span class="cb-index__name">{item.name}</span>
+									<span class="cb-index__desc">{item.description}</span>
+									<span class="cb-index__spec">{item.spec}</span>
+									<span class="cb-index__links">
+										{item.links.map((link) => (
+											<a
+												class="cb-ed-link cb-ed-link--muted cb-ed-link--mono"
+												href={link.href}
+												target="_blank"
+												rel="noopener noreferrer"
+											>
+												<span>{link.label}</span>
+											</a>
+										))}
+									</span>
+								</li>
+							))}
+						</ol>
+					</div>
+				</div>
+			</section>
+
+			<!-- Photographs — Art-Book Sequencing -->
+			<section id="photographs" class="cb-section" aria-labelledby="photos-heading">
+				<div class="cb-wrap">
+					<div class="cb-section__head">
+						<h2 id="photos-heading" class="cb-section__title">Photographs</h2>
+						<div class="cb-section__aside">
+							<p class="cb-section__note">Fort Worth nocturnes, 2021–2022.</p>
+							<a class="cb-ed-link cb-ed-link--mono" href="/art/">
+								<span>Full archive (24)</span>
+								<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4"/></svg>
+							</a>
+						</div>
+					</div>
+
+					<div class="cb-stills-grid">
+						{stills.map((piece, idx) => (
+							<figure class={`cb-still cb-still--${piece.slot}`}>
+								<button
+									type="button"
+									class="cb-still__btn"
+									data-gallery-index={idx}
 									data-lightbox-src={piece.src.src}
 									data-lightbox-title={`${piece.title}, ${piece.year}`}
 									data-lightbox-alt={piece.alt}
@@ -347,15 +768,14 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 										src={piece.src}
 										alt={piece.alt}
 										widths={[600, 1080, 1440]}
-										sizes={piece.slot === 'primary' ? '(max-width: 720px) 92vw, 54vw' : '(max-width: 720px) 92vw, 38vw'}
-										loading="eager"
+										sizes={piece.slot === 'a' || piece.slot === 'd' ? '(max-width: 1040px) 94vw, 56vw' : '(max-width: 1040px) 94vw, 34vw'}
+										loading="lazy"
 										decoding="async"
-										class="lux-print__img"
 									/>
 								</button>
-								<figcaption class="lux-caption">
-									<span class="lux-caption__title">{piece.title}</span>
-									<span>{piece.year}</span>
+								<figcaption class="cb-caption">
+									<span class="cb-caption__title">{piece.title}</span>
+									<span class="cb-caption__meta">{piece.plate} · {piece.year}</span>
 								</figcaption>
 							</figure>
 						))}
@@ -363,49 +783,72 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 				</div>
 			</section>
 
-			<!-- Movement V — Information -->
-			<section id="information" class="lux-section" aria-labelledby="info-heading">
-				<div class="lux-wrap">
-					<div class="lux-info">
-						<div class="lux-grid">
-							<div class="lux-rail">
-								<h2 id="info-heading" class="lux-label">Information</h2>
-							</div>
+			<!-- About & Monumental Back-Cover Closer -->
+			<section id="about" class="cb-section" aria-labelledby="about-heading">
+				<div class="cb-wrap">
+					<div class="cb-section__head">
+						<h2 id="about-heading" class="cb-section__title">About</h2>
+						<div class="cb-section__aside">
+							<p class="cb-section__note">Fort Worth, Texas · Remote worldwide.</p>
+						</div>
+					</div>
 
-							<div class="lux-content">
-								<div class="lux-info__cols">
-									<div data-lux-reveal>
-										<p class="lux-info__subhead">Experience</p>
-										<ol class="lux-cv">
-											{resume.experience.map((role) => (
-												<li class="lux-cv__item">
-													<div>
-														<div class="lux-cv__role">{role.title}</div>
-														<div class="lux-cv__org">{role.company.replace(/\s*\(.*?\)\s*/g, '')}</div>
-													</div>
-													<span class="lux-cv__dates">{role.dates.replace('–', '—')}</span>
-												</li>
-											))}
-										</ol>
-										<div class="lux-cv__links">
-											<a class="lux-link" href="/resume/Colton_Batts_Resume.pdf">Curriculum Vitae PDF ↗</a>
-										</div>
-									</div>
+					<div class="cb-colophon">
+						<div class="cb-colophon__left">
+							<p class="cb-bio">
+								I work at the seam between the edit and the toolchain, cutting commercial film while building the software, renderers, and workflows I want in front of me.
+							</p>
+							<p class="cb-bio-sub">
+								From storyboarding and editing to shaders, Rust binaries, and final delivery, I run as a fully self-sustained studio or drop directly into creative-tools and post-production teams that ship.
+							</p>
+						</div>
 
-									<div data-lux-reveal>
-										<p class="lux-info__subhead">Inquiries</p>
-										<a class="lux-contact__email" href={`mailto:${site.email}`}>
-											{site.email}
-										</a>
-										<p class="lux-contact__note">
-											Fort Worth, Texas. Open to full-time roles and select commercial, motion, or creative-technology commissions worldwide.
-										</p>
-										<div class="lux-contact__links">
-											<a class="lux-link lux-link--muted" href={site.github} target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-											<a class="lux-link lux-link--muted" href="/resume/Colton_Batts_Resume.pdf">Resume PDF ↗</a>
+						<div class="cb-colophon__right">
+							<h3 class="cb-subhead">Experience</h3>
+							<ol class="cb-cv">
+								{resume.experience.map((role) => (
+									<li class="cb-cv__item">
+										<div>
+											<div class="cb-cv__role">{role.title}</div>
+											<div class="cb-cv__org">{role.company.replace(/\s*\(.*?\)\s*/g, '')}</div>
 										</div>
-									</div>
-								</div>
+										<span class="cb-cv__dates">{role.dates.replace('–', '—')}</span>
+									</li>
+								))}
+							</ol>
+						</div>
+					</div>
+
+					<div class="cb-backcover">
+						<div class="cb-backcover__status">
+							<span class="cb-dot" aria-hidden="true"></span>
+							<span>Open for full-time roles &amp; select commercial commissions</span>
+						</div>
+
+						<div>
+							<a class="cb-backcover__email" href={`mailto:${site.email}`}>
+								{site.email}
+							</a>
+						</div>
+
+						<div class="cb-backcover__bar">
+							<div class="cb-backcover__actions">
+								<button type="button" class="cb-copy-btn" data-copy-email={site.email}>
+									<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>
+									<span data-copy-label>Copy email</span>
+								</button>
+								<a class="cb-ed-link cb-ed-link--mono" href="/resume/Colton_Batts_Resume.pdf">
+									<span>Résumé PDF</span>
+								</a>
+								<a class="cb-ed-link cb-ed-link--mono cb-ed-link--muted" href={site.github} target="_blank" rel="noopener noreferrer">
+									<span>GitHub</span>
+								</a>
+								<a class="cb-ed-link cb-ed-link--mono cb-ed-link--muted" href="/video-store/">
+									<span>Video Store Study</span>
+								</a>
+								<a class="cb-ed-link cb-ed-link--mono cb-ed-link--muted" href="/art/">
+									<span>Archive (24)</span>
+								</a>
 							</div>
 						</div>
 					</div>
@@ -413,64 +856,257 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 			</section>
 		</main>
 
-		<footer class="lux-footer">
-			<div class="lux-wrap">
-				<div class="lux-footer__inner">
+		<footer class="cb-footer">
+			<div class="cb-wrap">
+				<div class="cb-footer__inner">
 					<span>Colton Batts</span>
-					<span>32.7555° N, 97.3308° W</span>
+					<span>32.7555° N, 97.3308° W · Fort Worth, TX</span>
 					<span>&copy; {new Date().getFullYear()}</span>
 				</div>
 			</div>
 		</footer>
 
-		<CrayonPack />
-
 		<!-- Obsidian Screening Room & Lightbox -->
-		<div class="lux-modal" data-lux-modal role="dialog" aria-modal="true" aria-hidden="true">
-			<div class="lux-modal__bar">
-				<span class="lux-modal__title" data-lux-modal-title></span>
-				<button type="button" class="lux-modal__close" data-lux-modal-close>Close</button>
+		<div class="cb-modal" data-modal role="dialog" aria-modal="true" aria-hidden="true">
+			<div class="cb-modal__bar">
+				<span class="cb-modal__title" data-modal-title></span>
+				<div class="cb-modal__bar-right">
+					<span class="cb-modal__hint" data-modal-hint>ESC to close</span>
+					<button type="button" class="cb-modal__close" data-modal-close>
+						<span>Close</span>
+						<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+					</button>
+				</div>
 			</div>
-			<div class="lux-modal__stage" data-lux-modal-stage></div>
+			<div class="cb-modal__stage" data-modal-stage></div>
+			<div class="cb-modal__foot" data-modal-foot hidden>
+				<button type="button" class="cb-modal__step" data-modal-step="-1" aria-label="Previous photograph">
+					<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12.5 8h-9M7.5 4l-4 4 4 4"/></svg>
+					<span>Prev</span>
+				</button>
+				<span data-modal-counter>1 / 4</span>
+				<button type="button" class="cb-modal__step" data-modal-step="1" aria-label="Next photograph">
+					<span>Next</span>
+					<svg class="cb-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 8h9M8.5 4l4 4-4 4"/></svg>
+				</button>
+			</div>
 		</div>
 
 		<script>
-			import { mountPlateTouch } from '../lib/plate-touch';
+			/* ----------------------------------------------------------------
+			 * Live Fort Worth Timecode Clock
+			 * ---------------------------------------------------------------- */
+			const clockEl = document.querySelector<HTMLElement>('[data-ftw-clock]');
+			function tickClock() {
+				if (!clockEl) return;
+				try {
+					const fmt = new Intl.DateTimeFormat('en-US', {
+						timeZone: 'America/Chicago',
+						hour: '2-digit',
+						minute: '2-digit',
+						second: '2-digit',
+						hour12: false,
+					});
+					clockEl.textContent = `FTW ${fmt.format(new Date())} CT`;
+				} catch {
+					clockEl.textContent = 'FTW · TX';
+				}
+			}
+			tickClock();
+			window.setInterval(tickClock, 1000);
 
-			const plate = document.querySelector<HTMLElement>('.lux-hero__plate-btn');
-			if (plate) mountPlateTouch(plate);
+			/* ----------------------------------------------------------------
+			 * Featured 3-Channel Screening Deck
+			 * ---------------------------------------------------------------- */
+			const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-stage-tab]'));
+			const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-stage-panel]'));
+			const stageName = document.querySelector<HTMLElement>('[data-stage-name]');
+			const stageSpec = document.querySelector<HTMLElement>('[data-stage-spec]');
+			const stageScreenBtn = document.querySelector<HTMLButtonElement>('[data-stage-screen]');
+			const stageCta = document.querySelector<HTMLElement>('[data-stage-cta]');
+			const stageToggle = document.querySelector<HTMLButtonElement>('[data-stage-toggle]');
+			const stageToggleLabel = document.querySelector<HTMLElement>('[data-stage-toggle-label]');
 
-			const modal = document.querySelector<HTMLElement>('[data-lux-modal]');
-			const modalTitle = document.querySelector<HTMLElement>('[data-lux-modal-title]');
-			const modalStage = document.querySelector<HTMLElement>('[data-lux-modal-stage]');
-			const modalClose = document.querySelector<HTMLButtonElement>('[data-lux-modal-close]');
+			const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			let stagePlaying = !reducedMotion;
+			let activeTabIndex = 0;
+
+			function syncStageVideos() {
+				panels.forEach((panel, idx) => {
+					const vid = panel.querySelector<HTMLVideoElement>('video');
+					if (!vid) return;
+					if (idx === activeTabIndex && stagePlaying) {
+						vid.play().catch(() => {});
+					} else {
+						vid.pause();
+					}
+				});
+
+				const hasVideo = Boolean(panels[activeTabIndex]?.querySelector('video'));
+				if (stageToggle) {
+					stageToggle.hidden = !hasVideo;
+					stageToggle.setAttribute('aria-label', stagePlaying ? 'Pause preview' : 'Play preview');
+				}
+				if (stageToggleLabel) {
+					stageToggleLabel.textContent = stagePlaying ? 'Pause' : 'Play';
+				}
+			}
+
+			function selectStageTab(idx: number) {
+				activeTabIndex = idx;
+				const tab = tabs[idx];
+				if (!tab) return;
+
+				tabs.forEach((t, i) => t.setAttribute('aria-selected', String(i === idx)));
+				panels.forEach((p, i) => p.classList.toggle('is-active', i === idx));
+
+				if (stageName) stageName.textContent = tab.dataset.name || '';
+				if (stageSpec) stageSpec.textContent = tab.dataset.spec || '';
+				if (stageCta) stageCta.textContent = tab.dataset.cta || 'Screen';
+
+				if (stageScreenBtn) {
+					delete stageScreenBtn.dataset.screenSrc;
+					delete stageScreenBtn.dataset.screenPoster;
+					delete stageScreenBtn.dataset.screenVimeo;
+					if (tab.dataset.src) stageScreenBtn.dataset.screenSrc = tab.dataset.src;
+					if (tab.dataset.poster) stageScreenBtn.dataset.screenPoster = tab.dataset.poster;
+					if (tab.dataset.vimeo) stageScreenBtn.dataset.screenVimeo = tab.dataset.vimeo;
+					stageScreenBtn.dataset.screenTitle = tab.dataset.title || '';
+					stageScreenBtn.dataset.screenAspect = tab.dataset.aspect || 'landscape';
+				}
+
+				syncStageVideos();
+			}
+
+			tabs.forEach((tab, idx) => tab.addEventListener('click', () => selectStageTab(idx)));
+			stageToggle?.addEventListener('click', () => {
+				stagePlaying = !stagePlaying;
+				syncStageVideos();
+			});
+			syncStageVideos();
+
+			/* ----------------------------------------------------------------
+			 * Brands Ledger Live Hover Slate
+			 * ---------------------------------------------------------------- */
+			const filmRows = Array.from(document.querySelectorAll<HTMLElement>('[data-film-row]'));
+			const filmScreen = document.querySelector<HTMLButtonElement>('[data-film-screen]');
+			const filmFootTitle = document.querySelector<HTMLElement>('[data-film-foot-title]');
+			const filmFootMeta = document.querySelector<HTMLElement>('[data-film-foot-meta]');
+			let currentFilmRow = 0;
+
+			function previewFilmRow(row: HTMLElement) {
+				const idx = Number(row.dataset.filmRow);
+				if (idx === currentFilmRow || !filmScreen) return;
+				currentFilmRow = idx;
+
+				filmRows.forEach((r) => r.classList.toggle('is-previewed', r === row));
+
+				const title = row.dataset.filmTitle || '';
+				const role = row.dataset.filmRole || '';
+				const year = row.dataset.filmYear || '';
+				const runtime = row.dataset.filmRuntime || '';
+				const vimeo = row.dataset.filmVimeo || '';
+				const aspect = row.dataset.filmAspect || 'landscape';
+
+				if (filmFootTitle) filmFootTitle.textContent = title;
+				if (filmFootMeta) filmFootMeta.textContent = runtime;
+
+				if (vimeo) {
+					filmScreen.dataset.screenVimeo = vimeo;
+					filmScreen.dataset.screenTitle = `${title} — ${year}`;
+					filmScreen.dataset.screenAspect = aspect;
+					filmScreen.setAttribute('aria-label', `Screen ${title}`);
+				}
+
+				const slate = document.createElement('div');
+				slate.className = 'cb-film-monitor__slate';
+				const top = document.createElement('div');
+				top.className = 'cb-film-monitor__slate-top';
+				top.innerHTML = `<span>Screening Slate</span><span>${year}</span>`;
+				const center = document.createElement('div');
+				const h = document.createElement('div');
+				h.className = 'cb-film-monitor__slate-title';
+				h.textContent = title;
+				const p = document.createElement('div');
+				p.className = 'cb-film-monitor__slate-role';
+				p.textContent = role;
+				center.append(h, p);
+				const bot = document.createElement('div');
+				bot.className = 'cb-film-monitor__slate-top';
+				bot.innerHTML = `<span>${runtime}</span><span>Play HD ▶</span>`;
+				slate.append(top, center, bot);
+				filmScreen.replaceChildren(slate);
+			}
+
+			filmRows.forEach((row) => {
+				row.addEventListener('mouseenter', () => previewFilmRow(row));
+				row.addEventListener('focusin', () => previewFilmRow(row));
+			});
+
+			/* ----------------------------------------------------------------
+			 * Obsidian Screening Room & Gallery Lightbox
+			 * ---------------------------------------------------------------- */
+			const modal = document.querySelector<HTMLElement>('[data-modal]');
+			const modalTitle = document.querySelector<HTMLElement>('[data-modal-title]');
+			const modalHint = document.querySelector<HTMLElement>('[data-modal-hint]');
+			const modalStage = document.querySelector<HTMLElement>('[data-modal-stage]');
+			const modalFoot = document.querySelector<HTMLElement>('[data-modal-foot]');
+			const modalCounter = document.querySelector<HTMLElement>('[data-modal-counter]');
+			const modalClose = document.querySelector<HTMLButtonElement>('[data-modal-close]');
+
+			const galleryButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-gallery-index]'));
+			let activeGalleryIndex: number | null = null;
 			let lastTrigger: HTMLElement | null = null;
 
-			function openModal(title: string, content: HTMLElement, trigger: HTMLElement | null) {
+			function openModal(title: string, content: HTMLElement, trigger: HTMLElement | null, hint: string, showGalleryNav = false) {
 				if (!modal || !modalTitle || !modalStage) return;
 				lastTrigger = trigger;
 				modalTitle.textContent = title;
+				if (modalHint) modalHint.textContent = hint;
+				if (modalFoot) modalFoot.hidden = !showGalleryNav;
 				modalStage.replaceChildren(content);
 				modal.classList.add('is-open');
 				modal.setAttribute('aria-hidden', 'false');
 				document.body.classList.add('is-modal-open');
+
+				panels.forEach((p) => p.querySelector<HTMLVideoElement>('video')?.pause());
 				modalClose?.focus();
 			}
 
 			function closeModal() {
-				if (!modal || !modalStage) return;
-				if (!modal.classList.contains('is-open')) return;
+				if (!modal || !modalStage || !modal.classList.contains('is-open')) return;
 				modalStage.querySelector('video')?.pause();
 				modal.classList.remove('is-open');
 				modal.setAttribute('aria-hidden', 'true');
 				document.body.classList.remove('is-modal-open');
+				activeGalleryIndex = null;
 				window.setTimeout(() => {
 					if (!modal.classList.contains('is-open')) {
 						modalStage.replaceChildren();
 					}
-				}, 400);
+				}, 220);
+				syncStageVideos();
 				lastTrigger?.focus();
 				lastTrigger = null;
+			}
+
+			function showGalleryItem(idx: number, trigger: HTMLElement | null = null) {
+				if (!galleryButtons.length) return;
+				const wrapped = (idx + galleryButtons.length) % galleryButtons.length;
+				const btn = galleryButtons[wrapped];
+				const src = btn.dataset.lightboxSrc;
+				const title = btn.dataset.lightboxTitle || '';
+				const alt = btn.dataset.lightboxAlt || title;
+				if (!src) return;
+
+				activeGalleryIndex = wrapped;
+				const img = document.createElement('img');
+				img.src = src;
+				img.alt = alt;
+				img.className = 'cb-modal__photo';
+
+				if (modalCounter) modalCounter.textContent = `${wrapped + 1} / ${galleryButtons.length}`;
+				openModal(title, img, trigger ?? lastTrigger, '← / → navigate · ESC close', true);
 			}
 
 			document.addEventListener('click', (e) => {
@@ -486,13 +1122,14 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 					const aspect = screenBtn.dataset.screenAspect;
 					if (!id && !src) return;
 
+					activeGalleryIndex = null;
 					const wrap = document.createElement('div');
 					wrap.className =
 						aspect === 'vertical'
-							? 'lux-modal__video lux-modal__video--vertical'
+							? 'cb-modal__video cb-modal__video--vertical'
 							: aspect === 'four-three'
-								? 'lux-modal__video lux-modal__video--four-three'
-								: 'lux-modal__video';
+								? 'cb-modal__video cb-modal__video--four-three'
+								: 'cb-modal__video';
 
 					if (src) {
 						const video = document.createElement('video');
@@ -503,7 +1140,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 						video.autoplay = true;
 						video.setAttribute('aria-label', title);
 						wrap.appendChild(video);
-						openModal(title, wrap, screenBtn);
+						openModal(title, wrap, screenBtn, 'SPACE play/pause · ESC close', false);
 						video.play().catch(() => {});
 						return;
 					}
@@ -513,7 +1150,14 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 					iframe.allow = 'autoplay; fullscreen; picture-in-picture';
 					iframe.title = title;
 					wrap.appendChild(iframe);
-					openModal(title, wrap, screenBtn);
+					openModal(title, wrap, screenBtn, 'ESC to close', false);
+					return;
+				}
+
+				const galleryBtn = target.closest<HTMLButtonElement>('[data-gallery-index]');
+				if (galleryBtn) {
+					const idx = Number(galleryBtn.dataset.galleryIndex);
+					if (!Number.isNaN(idx)) showGalleryItem(idx, galleryBtn);
 					return;
 				}
 
@@ -524,41 +1168,65 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 					const alt = photoBtn.dataset.lightboxAlt || title;
 					if (!src) return;
 
+					activeGalleryIndex = null;
 					const img = document.createElement('img');
 					img.src = src;
 					img.alt = alt;
-					img.className = 'lux-modal__photo';
-					openModal(title, img, photoBtn);
+					img.className = 'cb-modal__photo';
+					openModal(title, img, photoBtn, 'ESC to close', false);
 					return;
 				}
 
-				if (target.closest('[data-lux-modal-close]') || target === modalStage) {
+				const stepBtn = target.closest<HTMLElement>('[data-modal-step]');
+				if (stepBtn && activeGalleryIndex !== null) {
+					const delta = Number(stepBtn.dataset.modalStep || '0');
+					showGalleryItem(activeGalleryIndex + delta);
+					return;
+				}
+
+				if (target.closest('[data-modal-close]') || target === modalStage) {
 					closeModal();
 				}
 			});
 
 			document.addEventListener('keydown', (e) => {
-				if (e.key === 'Escape') closeModal();
+				if (!modal?.classList.contains('is-open')) return;
+				if (e.key === 'Escape') {
+					closeModal();
+				} else if (e.key === 'ArrowRight' && activeGalleryIndex !== null) {
+					showGalleryItem(activeGalleryIndex + 1);
+				} else if (e.key === 'ArrowLeft' && activeGalleryIndex !== null) {
+					showGalleryItem(activeGalleryIndex - 1);
+				} else if (e.key === ' ') {
+					const vid = modalStage?.querySelector<HTMLVideoElement>('video');
+					if (vid && document.activeElement?.tagName !== 'BUTTON') {
+						e.preventDefault();
+						if (vid.paused) vid.play().catch(() => {});
+						else vid.pause();
+					}
+				}
 			});
 
-			/* Quiet scroll settle */
-			const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-			const nodes = document.querySelectorAll<HTMLElement>('[data-lux-reveal]');
-			if (reduced || !('IntersectionObserver' in window)) {
-				nodes.forEach((n) => n.classList.add('is-in'));
-			} else {
-				const io = new IntersectionObserver(
-					(entries) => {
-						entries.forEach((entry) => {
-							if (!entry.isIntersecting) return;
-							entry.target.classList.add('is-in');
-							io.unobserve(entry.target);
-						});
-					},
-					{ threshold: 0.08, rootMargin: '0px 0px -4% 0px' }
-				);
-				nodes.forEach((n) => io.observe(n));
-			}
+			/* ----------------------------------------------------------------
+			 * Copy email helper
+			 * ---------------------------------------------------------------- */
+			const copyBtn = document.querySelector<HTMLButtonElement>('[data-copy-email]');
+			const copyLabel = document.querySelector<HTMLElement>('[data-copy-label]');
+			copyBtn?.addEventListener('click', async () => {
+				const email = copyBtn.dataset.copyEmail;
+				if (!email) return;
+				try {
+					await navigator.clipboard.writeText(email);
+					if (copyLabel) {
+						copyLabel.textContent = 'Copied';
+						window.setTimeout(() => {
+							copyLabel.textContent = 'Copy email';
+						}, 1800);
+					}
+				} catch {
+					window.location.href = `mailto:${email}`;
+				}
+			});
 		</script>
 	</body>
 </html>

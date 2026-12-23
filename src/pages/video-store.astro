@@ -1,0 +1,61 @@
+---
+import {site} from '../config'
+const screens = [
+['Compare','Which take would I cut into the scene?','I put two takes on the same clock. Playing them together makes it easy to spot the instant a gesture falls apart or a face starts to drift.'],
+['Create','Start with a frame.','Sometimes the composition is already there. I can bring in a still, describe what should move and run a local take without leaving the workspace.'],
+['Store','Find the one I almost used.','An alternate take can become the opening shot of another cut. Collections, favorites and visual search give me several ways back into the footage.']]
+---
+<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="description" content="Video Store — a local AI video studio built around how a film editor actually compares and selects takes."/><link rel="icon" type="image/png" href="/favicon-custom.png"/><title>Video Store — Colton Batts</title></head>
+<body>
+<header><a href="/">Colton Batts</a><span>Independent project &nbsp; / &nbsp; 2026</span><a href={'mailto:'+site.email}>Contact ↗</a></header>
+<main>
+<div class="title"><h1>Video Store</h1><div class="mark" aria-hidden="true"></div></div>
+<div class="deck"><p>I built an AI video studio around the way I edit.</p><button id="play">▶ &nbsp; Watch the film &nbsp; / &nbsp; 00:30</button></div>
+<div class="strip">{[6,5,7].map(n=><video muted loop playsinline poster={'/video-store/'+n+'.jpg'} src={'/video-store/'+n+'.mp4'} aria-hidden="true"/>)}</div>
+<div class="rail"><span>Surreal &nbsp; / &nbsp; Three street studies</span><button id="motion">Pause loops Ⅱ</button></div>
+<section><small>01 &nbsp; / &nbsp; Product design</small><div><h2>The hard part was choosing a take.</h2><p>As an editor, I want to see what changed between two performances. With AI video, I kept jumping between generation tools, downloaded files and notes just to make that call.</p><p>I designed Video Store to keep the footage, prompts and model settings together on my Mac. The first interaction I’d show another editor is the simplest one. Press play once and watch two takes.</p></div></section>
+<div class="light">
+<nav>{screens.map(([name],i)=><button aria-pressed={i===0} data-index={i}>{name}</button>)}</nav>
+{screens.map(([name,title,desc],i)=><article hidden={i!==0}><a href={'/video-store/'+name+'.jpg'} target="_blank"><img width="1440" height="920" loading="lazy" src={'/video-store/'+name+'.jpg'} alt={'Open full-size Video Store '+name+' screenshot'}/></a><div class="caption"><strong>{title}</strong><p>{desc}</p></div></article>)}
+</div>
+<section><small>02 &nbsp; / &nbsp; Local rendering</small><div><h2>How long can I wait for three seconds?</h2><p>On my M1 Max Mac Studio, I tested two local video models across nine renders. In one matched test, Wan caught a subtle head tilt that LTX barely animated. But by the time Wan finished, I could have tried eleven variations with LTX.</p>
+{[['LTX-2.5','1m 36s','9%'],['Wan 2.2','17m 43s','100%']].map(([label,time,width])=><div class="bar"><div class="rail">{label}<span>{time}</span></div><div style={{width}}></div></div>)}
+<small>Mean render time · 576 × 384 · 24 fps · 64 GB<br/>6 LTX takes at 11 steps / 3 Wan takes at 40 steps</small>
+<p>I made LTX the default. I’d save Wan for a shot where a small change in expression could carry the scene.</p></div></section>
+<section><small>03 &nbsp; / &nbsp; Editorial direction</small><div><h2>Water should go up.</h2><p>The rule for <em>Surreal</em> was simple. Put one impossible event in an ordinary place and play it straight. The model gave me water pouring down from a ceiling. The edit was to reverse both picture and sound.</p>
+<video controls playsinline preload="none" poster="/video-store/3.jpg" src="/video-store/3.mp4" aria-label="Ceiling water, reversed"></video></div></section>
+<div class="feature"><video controls playsinline preload="metadata" aria-label="It’s All Over" poster="/video-store/its-all-over.jpg" src="/video-store/its-all-over.mp4"></video><div class="rail"><strong>It’s All Over</strong><span>00:45 &nbsp; / &nbsp; 4:3</span></div><p>Forty-five seconds of late-night static, cut in 4:3 for Video Store.</p></div>
+<div class="pair">{[['between','Between Takes','Five quiet moments from films that never existed.'],['channel','Channel 14','A public-access lineup in 4:3, down to the station ID.']].map(([file,name,desc])=><div><video controls playsinline preload="none" aria-label={name} poster={'/video-store/'+file+'.jpg'} src={'/video-store/'+file+'.mp4'}></video><strong>{name}</strong><p>{desc}</p></div>)}</div>
+<section><small>04 &nbsp; / &nbsp; My role</small><div><h2>Editor, designer, builder.</h2><p>I set the creative briefs, designed the workflow and directed development with Claude and Codex. We built the interface in React and TypeScript, with SQLite for the library and Python and FFmpeg for local video processing.</p><p>I tested the library with 10,000 synthetic assets. After optimization, median search time fell from 820 to 32 milliseconds in the local server benchmark.</p><p>I’m interested in working with teams building creative software for filmmakers.</p><a href={'mailto:'+site.email}>Get in touch ↗</a> &emsp; <a href="/resume/">Résumé ↗</a></div></section>
+</main>
+<dialog aria-label="Video Store film"><button id="close">Close ×</button><video controls playsinline preload="none" src="/video-store/tour.mp4"></video></dialog>
+<script>
+const loops=document.querySelectorAll<HTMLVideoElement>('.strip video'), motion=document.querySelector('#motion')!
+let running=!matchMedia('(prefers-reduced-motion: reduce)').matches
+function update(){loops.forEach(v=>{v.muted=true;if(running)v.play().catch(()=>{});else v.pause()});motion.textContent=running?'Pause loops Ⅱ':'Play loops ▶'}
+update();motion.addEventListener('click',()=>{running=!running;update()})
+const tabs=document.querySelectorAll('nav button')
+tabs.forEach((b,i)=>b.addEventListener('click',()=>{tabs.forEach(t=>t.setAttribute('aria-pressed',String(t===b)));document.querySelectorAll('article').forEach((a,j)=>a.hidden=i!==j)}))
+const d=document.querySelector('dialog')!, film=d.querySelector('video')!
+document.querySelector('#play')!.addEventListener('click',()=>{d.showModal();film.currentTime=0;film.play()})
+d.querySelector('button')!.onclick=()=>d.close()
+d.onclose=()=>film.pause()
+document.querySelectorAll('video[controls]').forEach(v=>v.addEventListener('play',()=>document.querySelectorAll<HTMLVideoElement>('video[controls]').forEach(o=>{if(o!==v)o.pause()})))
+</script>
+</body></html>
+<style>
+@font-face{font-family:Inter;src:url(/fonts/Inter-Variable.woff2)}@font-face{font-family:Plex;src:url(/fonts/IBMPlexMono-Medium.woff2)}
+*{box-sizing:border-box}body{--red:#ff563d;margin:0;background:#141412;color:#f6f3eb;font:clamp(17px,1.55vw,26px)/1.48 Inter,Arial,sans-serif;letter-spacing:-.035em}
+header,main{width:92%;max-width:1640px;margin:auto}header,.title,.deck,.rail,.caption{display:flex;align-items:center;justify-content:space-between;gap:1em}
+header,.rail,small,button{font:12px/1.6 Plex,monospace;text-transform:uppercase;letter-spacing:.025em}header{padding:23px 0;border-bottom:1px solid #ffffff44}header a:first-child{font:700 21px Inter;letter-spacing:-.06em;text-transform:none}
+a,button{color:inherit;text-decoration:none}button{cursor:pointer;background:none;padding:8px 0;border:0}button:hover,a:hover,small{color:var(--red)}
+h1,h2,p{margin:0}h1{font-size:min(15.6vw,278px);line-height:1;letter-spacing:-.094em;font-weight:650;margin-left:-.045em}
+.title{margin:3vw 0 1.5vw}.mark{width:14%;height:min(10vw,178px);transform:skew(-19deg);margin-right:2%;background:linear-gradient(90deg,var(--red) 28%,transparent 28% 36%,var(--red) 36% 64%,transparent 64% 72%,var(--red) 72%)}
+.deck{margin-bottom:3vw;font-size:1.3em}#play{background:var(--red);color:#121210;padding:14px 20px;border-radius:40px}#play:hover{background:white}
+.strip,.pair{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.strip video{aspect-ratio:1.23;object-fit:cover}video,img{width:100%;height:auto;display:block}.rail{padding:10px 0}
+section{display:grid;grid-template-columns:33% 1fr;padding:8vw 0;border-top:1px solid #ffffff40}section div{max-width:850px}h2{font-size:clamp(44px,6vw,104px);line-height:.98;letter-spacing:-.073em;font-weight:550}section p{margin:1.3em 0;max-width:57ch;color:#cccac4}
+.light{background:#dedbd2;color:#161614;padding:3vw 6vw}nav{display:flex;gap:3vw;margin-bottom:2vw}nav button{border-bottom:3px solid transparent}nav button[aria-pressed=true]{border-color:#e43d21}nav button:hover{color:#952312}.caption{margin-top:2vw;align-items:start}.caption p{width:55%;font-size:.85em}
+.bar{margin:22px 0}.bar div:last-child{height:10px;background:var(--red)}.feature{margin-bottom:5vw}.feature video{aspect-ratio:4/3;max-height:78vh;background:black;object-fit:contain}.feature .rail{padding:16px 0 4px}.feature strong{font:600 1.25em/1.2 Inter,Arial,sans-serif;text-transform:none;letter-spacing:-.03em}.feature p{font-size:.82em;color:#ccc}.pair{grid-template-columns:1fr 1fr;gap:3vw;margin-bottom:7vw}.pair video{aspect-ratio:4/3;background:black;margin-bottom:20px;object-fit:contain}.pair p{font-size:.82em;color:#ccc}section a{text-decoration:underline;text-underline-offset:6px}
+dialog{width:min(90vw,145vh);background:black;color:white;border:0}dialog::backdrop{background:#000e}
+@media(max-width:720px){header span{display:none}.title{margin:9vw 0 5vw}.deck,.caption{display:block}.deck p{max-width:27ch}#play{margin:20px 0}.strip{gap:2px}.strip video{aspect-ratio:.55}.rail,small,button{font-size:10px}.rail{gap:2px}section,.pair{grid-template-columns:1fr;gap:30px}section{padding:60px 0}.caption p{width:auto;margin-top:10px}.light{padding:20px 12px}.caption{margin-top:18px}.mark{flex-shrink:0}h1{white-space:nowrap}}
+</style>
