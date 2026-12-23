@@ -13,17 +13,30 @@ import stillTertiary from '../assets/art/23-untitled-2021.png';
 
 const films = [
 	{
+		client: 'It’s All Over',
+		role: 'Director & Editor — Video Store',
+		year: '2026',
+		vimeoId: null as string | null,
+		videoSrc: '/video-store/its-all-over.mp4' as string | null,
+		poster: '/video-store/its-all-over.jpg' as string | null,
+		aspect: 'four-three' as const,
+	},
+	{
 		client: 'Shop with Google',
 		role: 'Lead Editor — 30+ campaign cuts',
 		year: '2023',
-		vimeoId: '1121660660',
+		vimeoId: '1121660660' as string | null,
+		videoSrc: null as string | null,
+		poster: null as string | null,
 		aspect: 'landscape' as const,
 	},
 	{
 		client: 'Nuuly',
 		role: 'Editor & Motion',
 		year: '2023',
-		vimeoId: '1122006774',
+		vimeoId: '1122006774' as string | null,
+		videoSrc: null as string | null,
+		poster: null as string | null,
 		aspect: 'landscape' as const,
 	},
 ];
@@ -171,7 +184,9 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 											<button
 												type="button"
 												class="lux-link"
-												data-screen-vimeo={film.vimeoId}
+												data-screen-vimeo={film.vimeoId ?? undefined}
+												data-screen-src={film.videoSrc ?? undefined}
+												data-screen-poster={film.poster ?? undefined}
 												data-screen-title={`${film.client} — ${film.year}`}
 												data-screen-aspect={film.aspect}
 											>
@@ -247,7 +262,9 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 													type="button"
 													class="lux-link"
 													data-screen-vimeo={item.film.vimeoId}
-													data-screen-title={`${item.name} — Film`}
+													data-screen-src={item.film.videoSrc}
+													data-screen-poster={item.film.poster}
+													data-screen-title={item.film.title ?? `${item.name} — Film`}
 													data-screen-aspect={item.film.aspect}
 												>
 													Film ↗
@@ -408,6 +425,7 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 			function closeModal() {
 				if (!modal || !modalStage) return;
 				if (!modal.classList.contains('is-open')) return;
+				modalStage.querySelector('video')?.pause();
 				modal.classList.remove('is-open');
 				modal.setAttribute('aria-hidden', 'true');
 				document.body.classList.remove('is-modal-open');
@@ -424,15 +442,37 @@ const pageTitle = `${site.title} — Film, Motion & Software`;
 				const target = e.target as HTMLElement | null;
 				if (!target) return;
 
-				const screenBtn = target.closest<HTMLElement>('[data-screen-vimeo]');
+				const screenBtn = target.closest<HTMLElement>('[data-screen-vimeo], [data-screen-src]');
 				if (screenBtn) {
 					const id = screenBtn.dataset.screenVimeo;
+					const src = screenBtn.dataset.screenSrc;
+					const poster = screenBtn.dataset.screenPoster;
 					const title = screenBtn.dataset.screenTitle || 'Screening';
 					const aspect = screenBtn.dataset.screenAspect;
-					if (!id) return;
+					if (!id && !src) return;
 
 					const wrap = document.createElement('div');
-					wrap.className = aspect === 'vertical' ? 'lux-modal__video lux-modal__video--vertical' : 'lux-modal__video';
+					wrap.className =
+						aspect === 'vertical'
+							? 'lux-modal__video lux-modal__video--vertical'
+							: aspect === 'four-three'
+								? 'lux-modal__video lux-modal__video--four-three'
+								: 'lux-modal__video';
+
+					if (src) {
+						const video = document.createElement('video');
+						video.src = src;
+						if (poster) video.poster = poster;
+						video.controls = true;
+						video.playsInline = true;
+						video.autoplay = true;
+						video.setAttribute('aria-label', title);
+						wrap.appendChild(video);
+						openModal(title, wrap, screenBtn);
+						video.play().catch(() => {});
+						return;
+					}
+
 					const iframe = document.createElement('iframe');
 					iframe.src = `https://player.vimeo.com/video/${id}?autoplay=1&dnt=1&title=0&byline=0&portrait=0`;
 					iframe.allow = 'autoplay; fullscreen; picture-in-picture';

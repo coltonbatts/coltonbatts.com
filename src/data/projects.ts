@@ -21,7 +21,13 @@ export interface Project {
 	description: string;
 	links: { label: string; href: string }[];
 	image: { src: ImageMetadata; alt: string };
-	film?: { vimeoId: string; aspect: 'landscape' | 'vertical' };
+	film?: {
+		vimeoId?: string;
+		videoSrc?: string;
+		poster?: string;
+		title?: string;
+		aspect: 'landscape' | 'vertical' | 'four-three';
+	};
 }
 
 export const projects: Project[] = [
@@ -33,6 +39,12 @@ export const projects: Project[] = [
 		image: {
 			src: videoStore,
 			alt: 'Two AI video takes compared side by side: a woman in black holding a burning rose in front of a paper moon.',
+		},
+		film: {
+			videoSrc: '/video-store/its-all-over.mp4',
+			poster: '/video-store/its-all-over.jpg',
+			title: 'It’s All Over — Video Store',
+			aspect: 'four-three',
 		},
 		links: [{ label: 'GitHub', href: 'https://github.com/coltonbatts/VIDEO_STORE' }],
 	},
